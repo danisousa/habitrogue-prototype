@@ -1,0 +1,44 @@
+name: Bug report
+description: Something in habitrogue does not work as expected.
+labels: [bug, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for reporting. Search open issues first, and report vulnerabilities through the security policy, not here.
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: The release, or the commit you built from (`git rev-parse --short HEAD`).
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Operating system and terminal, for example "macOS 16, iTerm2" or "Ubuntu 26.04, Alacritty".
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the Habits tab
+        2. Press `a` and add a Habit
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+      description: What happened instead. Paste errors or screenshots if any.
+    validations:
+      required: true
