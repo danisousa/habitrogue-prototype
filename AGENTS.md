@@ -26,4 +26,4 @@ Explanations of Rust mechanics (`?`, `&mut`, `Box<dyn>`) live in the learning wo
 
 ## Learning mode
 
-The owner is learning Rust through this repo. Implement issues with `/skill:learn-from-pr <issue>` instead of `/implement` until `../habitos-learning/MISSION.md` says learning mode is over.
+The owner is learning Rust through this repo. Implement issues with `/skill:learn-from-pr <issue>` instead of `/implement` until `../habitrogue-learning/MISSION.md` says learning mode is over.
