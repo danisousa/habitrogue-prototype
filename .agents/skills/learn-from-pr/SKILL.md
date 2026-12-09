@@ -5,7 +5,7 @@ argument-hint: "<issue number> | checkpoint"
 disable-model-invocation: true
 ---
 
-Implement the issue the user names as a **lesson-bearing PR**: the owner, a Rust beginner, makes the design decisions, reviews the diff before any automated review, and learns what the PR introduces before it merges. The teaching state lives in the learning workspace `../habitos-learning/`: read its `MISSION.md`, `NOTES.md` and `learning-records/` first. Where this skill and `implement` or `teach` conflict, this skill wins.
+Implement the issue the user names as a **lesson-bearing PR**: the owner, a Rust beginner, makes the design decisions, reviews the diff before any automated review, and learns what the PR introduces before it merges. The teaching state lives in the learning workspace `../habitrogue-learning/`: read its `MISSION.md`, `NOTES.md` and `learning-records/` first. Where this skill and `implement` or `teach` conflict, this skill wins.
 
 Explain every Rust construct you put in front of the user in plain words the first time it appears, anchored to a path and symbol in this repo.
 
@@ -37,7 +37,7 @@ Pick the lesson type: an **HTML lesson** when the PR introduces a Rust concept a
 
 Read `.agents/skills/handoff/SKILL.md` and follow it, focused on teaching this PR: the lesson type, the branch and diff command, the concepts to cover, the user's verdict and the gaps step 4 exposed. The next session runs `/skill:teach`, updates the annotated walkthrough in `reference/` of every file the PR touched, and writes a learning record. Give the user the handoff path.
 
-Wait for the user to confirm the lesson. Done when a learning record newer than this run exists in `../habitos-learning/learning-records/`. If the lesson changed the user's mind about the PR, return to step 4's fixes first.
+Wait for the user to confirm the lesson. Done when a learning record newer than this run exists in `../habitrogue-learning/learning-records/`. If the lesson changed the user's mind about the PR, return to step 4's fixes first.
 
 ## 6. Merge
 

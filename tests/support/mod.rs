@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use chrono::{DateTime, FixedOffset, NaiveDate};
-use habitos::{Clock, Game, SeedSource};
+use habitrogue::{Clock, Game, SeedSource};
 use rusqlite::Connection;
 
 #[derive(Clone)]

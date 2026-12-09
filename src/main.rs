@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, FixedOffset, Local};
-use habitos::{Clock, Game, SeedSource};
+use habitrogue::{Clock, Game, SeedSource};
 use rusqlite::Connection;
 
 struct SystemClock;
@@ -28,10 +28,10 @@ impl SeedSource for TimeSeeds {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let dir = PathBuf::from(std::env::var("HOME")?).join(".local/share/habitos");
+    let dir = PathBuf::from(std::env::var("HOME")?).join(".local/share/habitrogue");
     std::fs::create_dir_all(&dir)?;
     let game = Game::open(
-        Connection::open(dir.join("habitos.db"))?,
+        Connection::open(dir.join("habitrogue.db"))?,
         Box::new(SystemClock),
         Box::new(TimeSeeds),
     )?;

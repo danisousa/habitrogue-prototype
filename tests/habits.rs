@@ -1,6 +1,6 @@
 mod support;
 
-use habitos::Schedule;
+use habitrogue::Schedule;
 use rusqlite::Connection;
 use support::{clock_at, open, open_at};
 
@@ -29,7 +29,7 @@ fn a_mark_at_three_fifty_nine_does_not_count_for_the_game_date_starting_at_four(
 
 #[test]
 fn habits_and_marks_persist_across_restarts() {
-    let path = std::env::temp_dir().join(format!("habitos-test-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("habitrogue-test-{}.db", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let clock = clock_at("2025-03-05T10:00:00+01:00");
 
