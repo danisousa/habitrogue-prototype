@@ -1,6 +1,6 @@
 # Skills
 
-Habitos owns every skill it uses, in `.agents/skills/` (see `docs/adr/0001-per-project-skills.md`).
+habitrogue owns every skill it uses, in `.agents/skills/` (see `docs/adr/0001-per-project-skills.md`).
 
 ## Classes
 
@@ -9,7 +9,7 @@ Each skill has one class, which fixes how it is updated:
 - **Adapted**: a copy of an upstream skill that this repo edits. Its `SKILL.md` frontmatter ends with `metadata.upstream` (repo, path, last reviewed commit). Updated with `/skill:upstream-skills`, which also adopts new ones.
 - **Own**: written here, no upstream. Updated by editing it.
 - **Third-party**: installed unmodified with `npx skills add`, tracked in `skills-lock.json`, updated with `npx skills update`. Editing one makes it adapted: adopt it with `/skill:upstream-skills adopt <name>`.
-- **Project**: specific to Habitos's stack or domain. An own skill that would make no sense in another repo.
+- **Project**: specific to habitrogue's stack or domain. An own skill that would make no sense in another repo.
 
 ## Adapting a skill to this repo
 

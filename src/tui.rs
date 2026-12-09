@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::time::Duration;
 
-use habitos::{Game, HabitRow, Schedule};
+use habitrogue::{Game, HabitRow, Schedule};
 use ratatui::{
     DefaultTerminal, Frame,
     crossterm::event::{self, Event, KeyCode, KeyEventKind},

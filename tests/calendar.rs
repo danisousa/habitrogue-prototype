@@ -29,7 +29,7 @@ fn the_clock_returning_after_moving_back_does_not_skip_a_game_date() {
 
 #[test]
 fn the_last_seen_game_date_survives_a_restart_with_the_clock_moved_back() {
-    let path = std::env::temp_dir().join(format!("habitos-calendar-{}.db", std::process::id()));
+    let path = std::env::temp_dir().join(format!("habitrogue-calendar-{}.db", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let clock = clock_at("2025-03-05T10:00:00+01:00");
     open(Connection::open(&path).unwrap(), &clock)

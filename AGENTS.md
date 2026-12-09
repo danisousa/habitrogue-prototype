@@ -1,4 +1,4 @@
-# Habitos
+# habitrogue
 
 ## Agent skills
 
