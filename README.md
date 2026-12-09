@@ -1,6 +1,6 @@
 # habitrogue
 
-A terminal companion game for people in software. Your real-life Habits and one-off Quests pay Gold that powers a weekly roguelike Run, and the work you finish with your coding agent feeds XP to a Pet that grows alongside your Hero. A daily session takes a few minutes and never punishes you for a bad week.
+A terminal companion game for people in software. Your real-life Habits and one-off Quests pay Gold that powers a weekly roguelike Run, and the work you finish with your coding agent feeds XP to a Pet that grows alongside your Hero. A daily session takes a few minutes, and losing never takes away what you earned.
 
 pi is the first supported coding agent harness: a small pi extension reports finished Pi tasks to the game. Integrations with other harnesses are welcome later; open an issue to propose one.
 

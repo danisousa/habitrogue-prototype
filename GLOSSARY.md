@@ -1,6 +1,6 @@
 # habitrogue
 
-A personal terminal habit game: real-life habits and one-off chores feed a game with depth and a growing pet.
+A terminal habit game for people in software: real-life habits and one-off chores feed a game with depth and a growing pet.
 
 ## Language
 
