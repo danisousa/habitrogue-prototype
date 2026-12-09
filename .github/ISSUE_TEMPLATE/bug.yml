@@ -16,7 +16,7 @@ body:
     id: platform
     attributes:
       label: Platform
-      description: Operating system and terminal, for example "macOS 16, iTerm2" or "Ubuntu 26.04, Alacritty".
+      description: Operating system and terminal, for example "macOS 26, iTerm2" or "Ubuntu 26.04, Alacritty".
     validations:
       required: true
   - type: textarea
