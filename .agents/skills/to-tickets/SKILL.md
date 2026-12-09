@@ -67,7 +67,7 @@ Publish the approved tickets. **How** depends on the tracker `/skill:setup-matt-
 - **Local files** → write one file per ticket under `.scratch/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01` in dependency order (blockers first). Each file's "Blocked by" lists the numbers/titles it depends on. Use the per-ticket file template below — one ticket per file, never a single combined file.
 - **A real issue tracker (GitHub, Linear, …)** → publish one issue per ticket in dependency order (blockers first) so each ticket's blocking edges can reference real identifiers. Labels, blocking edges, parent and suggested skills follow the rules below.
 
-**Labels** — one type label (`feat` `fix` `chore` `docs` `refactor` `perf` `test`), one package label per package touched (as listed in `docs/agents/issue-tracker.md`, none if it lists none), plus `ready-for-agent` — the tickets are agent-grabbable by construction. One ticket belongs to one package where possible; a cross-package slice gets one ticket per package.
+**Labels** — one package label per package touched (as listed in `docs/agents/issue-tracker.md`, none if it lists none), plus `ready-for-agent` — the tickets are agent-grabbable by construction. One ticket belongs to one package where possible; a cross-package slice gets one ticket per package.
 
 **Blocking edges** — use GitHub's native issue dependencies, not a prose "Blocked by" line:
 `gh api --method POST repos/{owner}/{repo}/issues/<child>/dependencies/blocked_by -F issue_id=<blocker-db-id>`

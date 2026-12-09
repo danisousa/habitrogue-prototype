@@ -1,6 +1,6 @@
 # Skills
 
-habitrogue owns every skill it uses, in `.agents/skills/` (see `docs/adr/0001-per-project-skills.md`).
+habitrogue owns every project skill, in `.agents/skills/` (see `docs/adr/0001-per-project-skills.md`). Personal skills live outside the repo (see `docs/adr/0003-project-skills-in-repo-personal-skills-outside.md`).
 
 ## Classes
 

@@ -16,8 +16,6 @@ Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents
 
 ## Code comments
 
-
 - `//!` at the top of every module: its responsibility.
 - `///` on every `pub` item: what it is, in `GLOSSARY.md` terms, and what it returns or when it fails.
-- `//` only for a non-obvious why.
-- Never explain Rust mechanics (`?`, `&mut`, `Box<dyn>`) in comments.
+- `//` only for a non-obvious why, never for how Rust works.
