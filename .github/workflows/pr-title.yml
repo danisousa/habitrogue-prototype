@@ -5,6 +5,10 @@ on:
     # synchronize keeps the check on the latest commit, so a ruleset can require it.
     types: [opened, reopened, edited, synchronize]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   pull-requests: read
 
