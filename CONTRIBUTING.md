@@ -44,7 +44,7 @@ Link the issue in the description with `Closes #N`.
 
 You may use coding agents and other AI tools. If you do:
 
-- **Disclose it** in the pull request description.
+- **Disclose it** with the AI checkbox in the pull request template, naming the tool.
 - **Understand it.** You must be able to explain every change and answer review questions yourself.
 - **Test it.** Run the local checks and try the change in the game.
 

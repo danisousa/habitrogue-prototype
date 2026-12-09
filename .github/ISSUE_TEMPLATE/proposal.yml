@@ -1,0 +1,28 @@
+name: Proposal
+description: Suggest a feature or a change to the game.
+labels: [enhancement, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Proposals are discussed before any code is written, so please wait until the issue is accepted before opening a pull request. See [CONTRIBUTING.md](https://github.com/danisousa/habitrogue/blob/main/CONTRIBUTING.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is hard, missing or annoying today? Describe the situation, not the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Suggested solution
+      description: How you would solve it. Use the game's terms from GLOSSARY.md where you can.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false
