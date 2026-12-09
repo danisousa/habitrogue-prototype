@@ -1,0 +1,3 @@
+# Project skills live in the repo, personal skills live outside it
+
+Refines ADR 0001. `.agents/skills/` holds only skills that serve anyone working on habitrogue: the pipeline from idea to merged pull request (grilling, specs, tickets, implementation, review) and the skills that maintain the skill set itself. Skills that serve one person's workflow (learning, retrospectives, private planning) live outside the repo and are loaded through the harness's own configuration. A contributor's agent then follows the project's conventions and nothing else, and personal workflows can change without a pull request. The cost: a project skill must never depend on a personal one, so a personal skill that the pipeline needs has to become a project skill first.

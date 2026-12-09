@@ -23,7 +23,7 @@ Name the modules the work will build or modify, and which of them can be **deep*
 
 Check with the user that these seams and modules match their expectations, and which of them they want tests for.
 
-3. Write the spec using the template below, then publish it to the project issue tracker. Labels: `docs` plus the package labels the work touches, as listed in `docs/agents/issue-tracker.md` (none if it lists none). Do **not** apply `ready-for-agent`: a spec is the source the tickets are cut from, not a unit of work, so labelling it would put it in the agent-grabbable queue wrongly. The tickets get that label instead.
+3. Write the spec using the template below, then publish it to the project issue tracker. Labels: the package labels the work touches, as listed in `docs/agents/issue-tracker.md` (none if it lists none). Do **not** apply `ready-for-agent`: a spec is the source the tickets are cut from, not a unit of work, so labelling it would put it in the agent-grabbable queue wrongly. The tickets get that label instead.
 
 <spec-template>
 

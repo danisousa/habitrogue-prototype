@@ -38,20 +38,9 @@ Create a GitHub issue.
 
 Read it as in **Read an issue** above.
 
-## Wayfinding operations
-
-Used by `/skill:wayfinder`. The **map** is a single issue with **child** issues as tickets.
-
-- **Map**: a single issue labelled `wayfinder:map`, holding the Notes / Decisions-so-far / Fog body. `gh issue create --label wayfinder:map`.
-- **Child ticket**: an issue linked to the map as a GitHub sub-issue (see **Make an issue a sub-issue of a parent**). Where sub-issues aren't enabled, add the child to a task list in the map body and put `Part of #<map>` at the top of the child body. Labels: `wayfinder:<type>` (`research`/`prototype`/`grilling`/`task`). Once claimed, the ticket is assigned to the driving dev.
-- **Blocking**: see **Blocking** under Conventions.
-- **Frontier query**: list the map's open children (`gh issue list --state open`, scoped to the map's sub-issues / task list), drop any with an open blocker (see **Count open blockers**, or an open issue in the `Blocked by` line) or an assignee; first in map order wins.
-- **Claim**: `gh issue edit <n> --add-assignee @me`, the session's first write.
-- **Resolve**: `gh issue comment <n> --body "<answer>"`, then `gh issue close <n>`, then append a context pointer (gist + link) to the map's Decisions-so-far.
-
 ## Labels
 
-- **Type**: `feat` `fix` `chore` `docs` `refactor` `perf` `test`
+- **Triage**: see `.agents/skills/setup-matt-pocock-skills/triage-labels.md`. New issues get `needs-triage`; accepted ones get `ready-for-agent` or `ready-for-human`; `needs-info` waits on the reporter; `wontfix` closes.
+- **Invitation**: `help wanted` marks an issue the maintainer wants someone else to take; issues without it are reserved for the maintainer. `good first issue` marks easy ones.
+- **Type**: GitHub's standard labels: `bug`, `enhancement`, `documentation`, `question`, `duplicate`, `invalid`. The kind of change goes in the pull request title as a Conventional Commits type, not in a label.
 - **Packages**: none yet — single package. Add them here when the repo grows packages.
-- **Agent-ready**: `ready-for-agent`
-- **Harness**: `harness` — friction with Pi or the agent setup, not with the app. Filed by `/skill:retro`, or straight away when the user says "anota: …".
