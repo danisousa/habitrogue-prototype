@@ -13,6 +13,53 @@ pub enum Trait {
     Thorns,
 }
 
+/// A passive effect the Hero carries in a slot for the rest of the Run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Item {
+    /// Adds [`balance::IRON_SWORD_ATK`] to the Hero's ATK.
+    IronSword,
+    /// Adds [`balance::BUCKLER_DEF`] to the Hero's DEF.
+    Buckler,
+    /// The Hero strikes first even against [`Trait::Fast`].
+    SwiftBoots,
+    /// The Hero takes no [`Trait::Thorns`] damage.
+    ThickGloves,
+}
+
+impl Item {
+    /// The Item's name as the player reads it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Item::IronSword => "Iron sword",
+            Item::Buckler => "Buckler",
+            Item::SwiftBoots => "Swift boots",
+            Item::ThickGloves => "Thick gloves",
+        }
+    }
+}
+
+/// A single-use effect the Hero spends on one fight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Consumable {
+    /// Adds [`balance::WHETSTONE_ATK`] to the Hero's ATK for the fight.
+    Whetstone,
+    /// Heals [`balance::HEALING_DRAUGHT_HP`] before the fight, up to the Hero's maximum.
+    HealingDraught,
+    /// Cancels [`Trait::Armoured`].
+    AcidFlask,
+}
+
+impl Consumable {
+    /// The Consumable's name as the player reads it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Consumable::Whetstone => "Whetstone",
+            Consumable::HealingDraught => "Healing draught",
+            Consumable::AcidFlask => "Acid flask",
+        }
+    }
+}
+
 /// The stats one side of a fight starts with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fighter {
@@ -54,11 +101,30 @@ pub struct Fight {
     pub hero_hp: u32,
 }
 
-/// Resolves a fight: alternating hits, the Hero first unless the enemy is [`Trait::Fast`], each dealing ATK − DEF with a minimum of 1.
-pub fn resolve(hero: &Fighter, enemy: &Enemy) -> Fight {
+/// The Hero's stats with the passive effects of its `items`.
+pub fn equip(hero: &Fighter, items: &[Item]) -> Fighter {
+    let count = |item| items.iter().filter(|i| **i == item).count() as u32;
+    Fighter {
+        hp: hero.hp,
+        atk: hero.atk + balance::IRON_SWORD_ATK * count(Item::IronSword),
+        def: hero.def + balance::BUCKLER_DEF * count(Item::Buckler),
+    }
+}
+
+/// Resolves a fight with the Hero's `items` and the `consumables` spent on it: alternating hits, the Hero first unless the enemy is [`Trait::Fast`], each dealing ATK − DEF with a minimum of 1.
+pub fn resolve(hero: &Fighter, enemy: &Enemy, items: &[Item], consumables: &[Consumable]) -> Fight {
+    let mut hero = equip(hero, items);
+    if consumables.contains(&Consumable::Whetstone) {
+        hero.atk += balance::WHETSTONE_ATK;
+    }
+    if consumables.contains(&Consumable::HealingDraught) {
+        hero.hp = (hero.hp + balance::HEALING_DRAUGHT_HP).min(balance::HERO_HP);
+    }
+    let thorny = enemy.traits.contains(&Trait::Thorns) && !items.contains(&Item::ThickGloves);
     let (mut hero_hp, mut enemy_hp) = (hero.hp, enemy.stats.hp);
-    let mut by_hero = !enemy.traits.contains(&Trait::Fast);
-    let mut armour = enemy.traits.contains(&Trait::Armoured);
+    let mut by_hero = !enemy.traits.contains(&Trait::Fast) || items.contains(&Item::SwiftBoots);
+    let mut armour =
+        enemy.traits.contains(&Trait::Armoured) && !consumables.contains(&Consumable::AcidFlask);
     let mut hits = vec![];
     while hero_hp > 0 && enemy_hp > 0 {
         let mut thorns = 0;
@@ -70,7 +136,7 @@ pub fn resolve(hero: &Fighter, enemy: &Enemy) -> Fight {
                 damage(hero.atk, enemy.stats.def)
             };
             enemy_hp = enemy_hp.saturating_sub(damage);
-            if damage > 0 && enemy.traits.contains(&Trait::Thorns) {
+            if damage > 0 && thorny {
                 thorns = balance::THORNS_DAMAGE.min(hero_hp);
                 hero_hp -= thorns;
             }

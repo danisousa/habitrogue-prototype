@@ -1,7 +1,7 @@
 //! Balance: every tunable number of the game, in one place.
 
 use crate::NodeKind;
-use crate::fight::Trait;
+use crate::fight::{Consumable, Item, Trait};
 
 /// Gold a Habit completion pays at Streak 0.
 pub const HABIT_BASE_GOLD: u32 = 10;
@@ -25,6 +25,33 @@ pub const HERO_DEF: u32 = 2;
 pub const REST_HEAL: u32 = 15;
 /// HP the Hero loses for each hit it lands on an enemy with Thorns.
 pub const THORNS_DAMAGE: u32 = 1;
+/// The most Items the Hero can carry.
+pub const ITEM_SLOTS: usize = 3;
+/// ATK an Iron sword adds.
+pub const IRON_SWORD_ATK: u32 = 2;
+/// DEF a Buckler adds.
+pub const BUCKLER_DEF: u32 = 1;
+/// ATK a Whetstone adds for one fight.
+pub const WHETSTONE_ATK: u32 = 3;
+/// HP a Healing draught heals before a fight.
+pub const HEALING_DRAUGHT_HP: u32 = 10;
+/// Every Item a shop can stock, with its price in Gold.
+pub const ITEMS: [(Item, u32); 4] = [
+    (Item::IronSword, 50),
+    (Item::Buckler, 40),
+    (Item::SwiftBoots, 35),
+    (Item::ThickGloves, 35),
+];
+/// Every Consumable a shop can stock, with its price in Gold.
+pub const CONSUMABLES: [(Consumable, u32); 3] = [
+    (Consumable::Whetstone, 20),
+    (Consumable::HealingDraught, 25),
+    (Consumable::AcidFlask, 20),
+];
+/// Items a shop offers.
+pub const SHOP_ITEMS: usize = 2;
+/// Consumables a shop offers.
+pub const SHOP_CONSUMABLES: usize = 2;
 /// Ordinary enemies, weakest first, as `(name, HP, ATK, DEF, Trait)`; a fight in layer `n` draws entry `n` or `n + 1`.
 pub const ENEMIES: [(&str, u32, u32, u32, Trait); 6] = [
     ("Rat swarm", 12, 4, 0, Trait::Fast),

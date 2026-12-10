@@ -73,14 +73,11 @@ fn moving_the_clock_back_never_grants_extra_steps() {
 }
 
 #[test]
-fn event_and_shop_nodes_are_not_playable_yet_and_cost_no_step() {
+fn event_nodes_are_not_playable_yet_and_cost_no_step() {
     for seed in 0..50 {
         let (mut game, _clock) = open_with_seed("2025-03-03T10:00:00+01:00", seed);
         let map = game.run().unwrap().map;
-        let Some(other) = map[0]
-            .iter()
-            .position(|n| [NodeKind::Event, NodeKind::Shop].contains(n))
-        else {
+        let Some(other) = map[0].iter().position(|n| *n == NodeKind::Event) else {
             continue;
         };
 

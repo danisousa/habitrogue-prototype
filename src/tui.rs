@@ -4,8 +4,10 @@ use std::error::Error;
 use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Weekday, WeekdaySet};
-use habitrogue::fight::{Fight, Trait};
-use habitrogue::{Game, HabitId, HabitRow, NodeKind, Preview, RunView, Schedule, balance};
+use habitrogue::fight::{Consumable, Fight, Trait};
+use habitrogue::{
+    Game, Goods, HabitId, HabitRow, NodeKind, Offer, Preview, RunView, Schedule, balance,
+};
 use ratatui::{
     DefaultTerminal, Frame,
     crossterm::event::{self, Event, KeyCode, KeyEventKind},
@@ -169,6 +171,13 @@ enum Play {
     Fight {
         node: usize,
         preview: Preview,
+        /// The Consumables toggled on for this fight.
+        toggled: Vec<Consumable>,
+    },
+    Shop {
+        cursor: usize,
+        /// Why the last purchase was refused.
+        notice: Option<String>,
     },
     Animate {
         preview: Preview,
@@ -190,6 +199,8 @@ struct App {
     play: Option<Play>,
     /// The Preview of each Node in the next layer, for fight Nodes only.
     previews: Vec<Option<Preview>>,
+    /// The stock of the shop the Hero stands at, if any.
+    shop: Option<Vec<Offer>>,
 }
 
 /// Runs the TUI until the player quits; fails on a terminal or Game error.
@@ -207,6 +218,7 @@ pub fn run(mut game: Game) -> Result<(), Box<dyn Error>> {
         freezes: 0,
         play: None,
         previews: vec![],
+        shop: None,
     };
     let mut terminal = ratatui::init();
     let result = event_loop(&mut terminal, &mut app);
@@ -220,9 +232,12 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<(), Box<d
         app.run = app.game.run()?;
         app.freezes = app.game.freezes()?;
         app.previews = match app.run.map.get(app.run.layer) {
-            Some(layer) => (0..layer.len()).map(|n| app.game.preview(n).ok()).collect(),
+            Some(layer) => (0..layer.len())
+                .map(|n| app.game.preview(n, &[]).ok())
+                .collect(),
             None => vec![],
         };
+        app.shop = app.game.shop().ok();
         app.cursor = app.cursor.min(app.habits.len().saturating_sub(1));
         terminal.draw(|f| draw(f, app))?;
         let tick = if matches!(app.play, Some(Play::Animate { .. })) {
@@ -270,6 +285,12 @@ fn handle_key(app: &mut App, code: KeyCode) -> Result<bool, Box<dyn Error>> {
         KeyCode::Char(c @ '1'..='5') => app.tab = c as usize - '1' as usize,
         KeyCode::Char('p') if [TODAY_TAB, RUN_TAB].contains(&app.tab) && can_play(&app.run) => {
             app.play = Some(Play::Choose(0))
+        }
+        KeyCode::Char('s') if [TODAY_TAB, RUN_TAB].contains(&app.tab) && app.shop.is_some() => {
+            app.play = Some(Play::Shop {
+                cursor: 0,
+                notice: None,
+            })
         }
         _ if app.tab == HABITS_TAB => habits_key(app, code)?,
         _ => {}
@@ -332,18 +353,76 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
             }
             return Ok(Some(play));
         }
-        Play::Fight { node, preview } => {
+        Play::Fight {
+            node,
+            preview,
+            mut toggled,
+        } => {
             return Ok(match code {
                 KeyCode::Esc => Some(Play::Choose(node)),
                 KeyCode::Enter => {
-                    app.game.choose_node(node)?;
+                    app.game.choose_fight(node, &toggled)?;
                     Some(Play::Animate {
                         preview,
                         started: Instant::now(),
                         hp_before: app.run.hero.hp,
                     })
                 }
-                _ => Some(Play::Fight { node, preview }),
+                KeyCode::Char(c @ '1'..='9') => {
+                    if let Some((consumable, _)) =
+                        app.run.consumables.get(c as usize - '1' as usize)
+                    {
+                        match toggled.iter().position(|t| t == consumable) {
+                            Some(at) => {
+                                toggled.remove(at);
+                            }
+                            None => toggled.push(*consumable),
+                        }
+                    }
+                    Some(Play::Fight {
+                        node,
+                        preview: app.game.preview(node, &toggled)?,
+                        toggled,
+                    })
+                }
+                _ => Some(Play::Fight {
+                    node,
+                    preview,
+                    toggled,
+                }),
+            });
+        }
+        Play::Shop { cursor, notice } => {
+            let offers = app.shop.as_ref().map_or(0, |s| s.len());
+            return Ok(match code {
+                KeyCode::Esc => {
+                    app.tab = TODAY_TAB;
+                    None
+                }
+                KeyCode::Up | KeyCode::Char('k') => Some(Play::Shop {
+                    cursor: cursor.saturating_sub(1),
+                    notice: None,
+                }),
+                KeyCode::Down | KeyCode::Char('j') => Some(Play::Shop {
+                    cursor: (cursor + 1).min(offers.saturating_sub(1)),
+                    notice: None,
+                }),
+                KeyCode::Enter => match app.game.buy(cursor) {
+                    Ok(()) => Some(Play::Shop {
+                        cursor,
+                        notice: None,
+                    }),
+                    Err(
+                        e @ (habitrogue::Error::SoldOut
+                        | habitrogue::Error::SlotsFull
+                        | habitrogue::Error::NotEnoughGold),
+                    ) => Some(Play::Shop {
+                        cursor,
+                        notice: Some(e.to_string()),
+                    }),
+                    Err(e) => return Err(e.into()),
+                },
+                _ => Some(Play::Shop { cursor, notice }),
             });
         }
         Play::Animate {
@@ -383,8 +462,19 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
         KeyCode::Enter if app.run.map[app.run.layer][cursor] == NodeKind::Fight => {
             Some(Play::Fight {
                 node: cursor,
-                preview: app.game.preview(cursor)?,
+                preview: app.game.preview(cursor, &[])?,
+                toggled: vec![],
             })
+        }
+        KeyCode::Enter if app.run.map[app.run.layer][cursor] == NodeKind::Shop => {
+            match app.game.choose_node(cursor) {
+                Ok(()) => Some(Play::Shop {
+                    cursor: 0,
+                    notice: None,
+                }),
+                Err(habitrogue::Error::NoStep) => Some(play),
+                Err(e) => return Err(e.into()),
+            }
         }
         KeyCode::Enter => match app.game.choose_node(cursor) {
             Ok(()) => Some(Play::Rest {
@@ -478,9 +568,10 @@ fn draw(f: &mut Frame, app: &App) {
         match play {
             Play::Choose(cursor) => draw_choose(f, app, *cursor, body),
             Play::Rest { healed } => draw_rest(f, &app.run, *healed, body),
-            Play::Fight { preview, .. } => {
-                draw_fight(f, &app.run, preview, app.run.hero.hp, None, body)
-            }
+            Play::Fight {
+                preview, toggled, ..
+            } => draw_fight(f, &app.run, preview, app.run.hero.hp, None, toggled, body),
+            Play::Shop { cursor, notice } => draw_shop(f, app, *cursor, notice.as_deref(), body),
             Play::Animate {
                 preview,
                 started,
@@ -491,13 +582,18 @@ fn draw(f: &mut Frame, app: &App) {
                 preview,
                 *hp_before,
                 Some(shown_hits(&preview.fight, *started)),
+                &[],
                 body,
             ),
         }
         let hint: &[(&str, &str)] = match play {
             Play::Choose(_) => &[("left/right", "choose"), ("enter", "go"), ("esc", "back")],
             Play::Rest { .. } => &[("enter", "home")],
+            Play::Fight { .. } if !app.run.consumables.is_empty() => {
+                &[("1-9", "toggle"), ("enter", "fight"), ("esc", "back")]
+            }
             Play::Fight { .. } => &[("enter", "fight"), ("esc", "back")],
+            Play::Shop { .. } => &[("up/down", "choose"), ("enter", "buy"), ("esc", "leave")],
             Play::Animate {
                 preview, started, ..
             } if shown_hits(&preview.fight, *started) < preview.fight.hits.len() => {
@@ -543,6 +639,15 @@ fn draw(f: &mut Frame, app: &App) {
             ("f", "buy freeze"),
             ("r", "repair"),
         ],
+        (None, TODAY_TAB | RUN_TAB) if app.shop.is_some() && can_play(&app.run) => &[
+            ("tab", "sections"),
+            ("s", "shop"),
+            ("p", "play"),
+            ("q", "quit"),
+        ],
+        (None, TODAY_TAB | RUN_TAB) if app.shop.is_some() => {
+            &[("tab", "sections"), ("s", "shop"), ("q", "quit")]
+        }
         (None, TODAY_TAB | RUN_TAB) if can_play(&app.run) => {
             &[("tab", "sections"), ("p", "play"), ("q", "quit")]
         }
@@ -863,6 +968,23 @@ fn draw_run(f: &mut Frame, run: &RunView, area: Rect) {
         )
         .bold(),
     ));
+    let items: Vec<&str> = run.items.iter().map(|i| i.name()).collect();
+    lines.push(Line::from(vec![
+        format!("  Items {}/{}   ", run.items.len(), balance::ITEM_SLOTS).dark_gray(),
+        if items.is_empty() {
+            "none".dark_gray()
+        } else {
+            items.join(", ").into()
+        },
+    ]));
+    lines.push(Line::from(vec![
+        "  Consumables   ".dark_gray(),
+        if run.consumables.is_empty() {
+            "none".dark_gray()
+        } else {
+            consumables_label(&run.consumables).into()
+        },
+    ]));
     f.render_widget(Paragraph::new(lines), area);
 }
 
@@ -932,6 +1054,11 @@ fn draw_choose(f: &mut Frame, app: &App, cursor: usize, area: Rect) {
                 ],
                 None => vec![],
             },
+            NodeKind::Shop => vec![
+                Line::from("spend your Gold"),
+                Line::from(""),
+                Line::from("Items and Consumables".green()),
+            ],
             _ => vec![Line::from(""), Line::from("not open yet".dark_gray())],
         };
         card(f, cards[i], *kind, body, i == cursor);
@@ -996,6 +1123,7 @@ fn draw_fight(
     preview: &Preview,
     hp_before: u32,
     shown: Option<usize>,
+    toggled: &[Consumable],
     area: Rect,
 ) {
     let [stage, _, stats, _, bottom] = Layout::vertical([
@@ -1085,7 +1213,24 @@ fn draw_fight(
     f.render_widget(Paragraph::new(foe_stats), enemy_s);
 
     let lines = match shown {
-        None => vec![preview_line(fight)],
+        None => {
+            let mut lines = vec![preview_line(fight)];
+            if !run.consumables.is_empty() {
+                lines.push(Line::from(""));
+                let mut spans = vec![];
+                for (i, (consumable, held)) in run.consumables.iter().enumerate() {
+                    let label = format!(" {} {} x{} ", i + 1, consumable.name(), held);
+                    spans.push(if toggled.contains(consumable) {
+                        label.black().bg(ACCENT).bold()
+                    } else {
+                        label.dark_gray()
+                    });
+                    spans.push("  ".into());
+                }
+                lines.push(Line::from(spans));
+            }
+            lines
+        }
         Some(n) if n < fight.hits.len() => fight.hits[n.saturating_sub(3)..n]
             .iter()
             .map(|h| {
@@ -1120,4 +1265,79 @@ fn draw_fight(
         )],
     };
     f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), bottom);
+}
+
+fn consumables_label(consumables: &[(Consumable, u32)]) -> String {
+    consumables
+        .iter()
+        .map(|(c, held)| format!("{} x{held}", c.name()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn goods_line(goods: Goods) -> (String, String) {
+    match goods {
+        Goods::Item(item) => (item.name().to_string(), item_effect(item)),
+        Goods::Consumable(c) => (c.name().to_string(), consumable_effect(c)),
+    }
+}
+
+fn item_effect(item: habitrogue::fight::Item) -> String {
+    use habitrogue::fight::Item;
+    match item {
+        Item::IronSword => format!("Item: +{} ATK", balance::IRON_SWORD_ATK),
+        Item::Buckler => format!("Item: +{} DEF", balance::BUCKLER_DEF),
+        Item::SwiftBoots => "Item: you strike first, even against fast enemies".to_string(),
+        Item::ThickGloves => "Item: thorns never prick you".to_string(),
+    }
+}
+
+fn consumable_effect(c: Consumable) -> String {
+    match c {
+        Consumable::Whetstone => format!("one fight: +{} ATK", balance::WHETSTONE_ATK),
+        Consumable::HealingDraught => {
+            format!("one fight: heal {} HP first", balance::HEALING_DRAUGHT_HP)
+        }
+        Consumable::AcidFlask => "one fight: armour is gone".to_string(),
+    }
+}
+
+fn draw_shop(f: &mut Frame, app: &App, cursor: usize, notice: Option<&str>, area: Rect) {
+    let mut lines = vec![
+        Line::from(vec![
+            "A travelling merchant.".bold(),
+            format!("   Items {}/{}", app.run.items.len(), balance::ITEM_SLOTS).dark_gray(),
+        ]),
+        Line::from(""),
+    ];
+    for (i, offer) in app.shop.iter().flatten().enumerate() {
+        let (name, effect) = goods_line(offer.goods);
+        let selected = i == cursor;
+        let name = format!("{name:<18}");
+        lines.push(Line::from(vec![
+            if selected {
+                " > ".fg(ACCENT)
+            } else {
+                "   ".into()
+            },
+            if offer.sold {
+                name.dark_gray().crossed_out()
+            } else if selected {
+                name.bold()
+            } else {
+                name.into()
+            },
+            if offer.sold {
+                format!("{:>9}   ", "sold").dark_gray()
+            } else {
+                format!("{:>4} Gold   ", offer.price).yellow()
+            },
+            effect.dark_gray(),
+        ]));
+    }
+    if let Some(notice) = notice {
+        lines.push(Line::from(""));
+        lines.push(Line::from(format!("   {notice}.").red()));
+    }
+    f.render_widget(Paragraph::new(lines), area);
 }
