@@ -297,7 +297,7 @@ impl Store {
         stmt.query_map([], stored_quest)?.collect()
     }
 
-    /// Completes a Quest on `on`, paying `gold` into a Run.
+    /// Completes a Quest on `on`, paying `gold` into a Run only if it was still open.
     pub fn complete_quest(
         &mut self,
         quest_id: i64,
@@ -307,10 +307,14 @@ impl Store {
         recorded_at: DateTime<Utc>,
     ) -> Result<()> {
         let tx = self.conn.transaction()?;
-        tx.execute(
-            "UPDATE quests SET completed_on = ?2, completed_at = ?3 WHERE id = ?1",
+        let completed = tx.execute(
+            "UPDATE quests SET completed_on = ?2, completed_at = ?3
+             WHERE id = ?1 AND completed_on IS NULL",
             (quest_id, on, recorded_at),
         )?;
+        if completed == 0 {
+            return Ok(());
+        }
         tx.execute(
             "INSERT INTO gold_ledger (run_id, amount, recorded_at) VALUES (?1, ?2, ?3)",
             (run_id, gold, recorded_at),

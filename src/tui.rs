@@ -732,7 +732,7 @@ fn wizard_key(
         (Step::Size, KeyCode::Enter) => wizard.step = Step::Due,
         (Step::Due, KeyCode::Left | KeyCode::Char('h')) => {
             wizard.due = match wizard.due {
-                Some(due) if due > wizard.today => Some(due - TimeDelta::days(1)),
+                Some(due) if due != wizard.today => Some(due - TimeDelta::days(1)),
                 _ => None,
             }
         }
@@ -790,7 +790,9 @@ fn submit(app: &mut App, mut wizard: Wizard) -> Result<Option<Wizard>, Box<dyn E
         Some(Editing::Habit(habit)) => app.game.edit_habit(habit, name, wizard.schedule())?,
         Some(Editing::Quest(quest)) => match app.game.edit_quest(quest, name, size, wizard.due) {
             Err(e @ habitrogue::Error::QuestLocked) => {
+                // Back to the size, so both locked fields can be corrected without losing the draft.
                 wizard.notice = Some(e.to_string());
+                wizard.step = Step::Size;
                 return Ok(Some(wizard));
             }
             result => result?,
