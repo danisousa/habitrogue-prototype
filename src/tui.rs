@@ -4,7 +4,7 @@ use std::error::Error;
 use std::time::Duration;
 
 use chrono::{Datelike, Weekday, WeekdaySet};
-use habitrogue::{Game, HabitId, HabitRow, Schedule};
+use habitrogue::{Game, HabitId, HabitRow, Schedule, balance};
 use ratatui::{
     DefaultTerminal, Frame,
     crossterm::event::{self, Event, KeyCode, KeyEventKind},
@@ -90,6 +90,7 @@ struct App {
     confirm_delete: bool,
     habits: Vec<HabitRow>,
     gold: u32,
+    freezes: u32,
 }
 
 /// Runs the TUI until the player quits; fails on a terminal or Game error.
@@ -103,6 +104,7 @@ pub fn run(game: Game) -> Result<(), Box<dyn Error>> {
         confirm_delete: false,
         habits: vec![],
         gold: 0,
+        freezes: 0,
     };
     let mut terminal = ratatui::init();
     let result = event_loop(&mut terminal, &mut app);
@@ -114,6 +116,7 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<(), Box<d
     loop {
         app.habits = app.game.habits()?;
         app.gold = app.game.run()?.gold;
+        app.freezes = app.game.freezes()?;
         app.cursor = app.cursor.min(app.habits.len().saturating_sub(1));
         terminal.draw(|f| draw(f, app))?;
         if !event::poll(Duration::from_millis(500))? {
@@ -171,6 +174,18 @@ fn habits_key(app: &mut App, code: KeyCode) -> Result<(), Box<dyn Error>> {
                 let date = habit.days[app.day].date;
                 match app.game.mark_habit_done(habit.id, date) {
                     Err(habitrogue::Error::OutsideWindow) => {}
+                    result => result?,
+                }
+            }
+        }
+        KeyCode::Char('f') => match app.game.buy_freeze() {
+            Err(habitrogue::Error::NotEnoughGold | habitrogue::Error::FreezeCap) => {}
+            result => result?,
+        },
+        KeyCode::Char('r') => {
+            if let Some(habit) = selected {
+                match app.game.repair_streak(habit.id) {
+                    Err(habitrogue::Error::NotRepairable | habitrogue::Error::NoFreeze) => {}
                     result => result?,
                 }
             }
@@ -285,6 +300,8 @@ fn draw(f: &mut Frame, app: &App) {
             ("space", "done"),
             ("a", "add"),
             ("e/d", "edit/delete"),
+            ("f", "buy freeze"),
+            ("r", "repair"),
         ],
         (None, _) => &[("tab", "sections"), ("q", "quit")],
     };
@@ -321,7 +338,14 @@ fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_habits(f: &mut Frame, app: &App, area: Rect) {
-    let mut lines = vec![Line::from("Habits".bold()), Line::from("")];
+    let mut lines = vec![
+        Line::from(vec![
+            "Habits".bold(),
+            format!("   Freezes {}/{}", app.freezes, balance::FREEZE_CAP).dark_gray(),
+            format!("   ({} Gold each)", balance::FREEZE_PRICE).dark_gray(),
+        ]),
+        Line::from(""),
+    ];
     let Some(first) = app.habits.first() else {
         lines.push(Line::from(
             "   No Habits yet. Press a to add one.".dark_gray(),
@@ -356,7 +380,11 @@ fn draw_habits(f: &mut Frame, app: &App, area: Rect) {
                 },
             ),
             format!("{:<18}", schedule_label(habit.schedule)).dark_gray(),
-            format!("{:>6}  ", habit.streak).fg(ACCENT),
+            if habit.repairable {
+                format!("{:>4} r  ", habit.streak).red()
+            } else {
+                format!("{:>6}  ", habit.streak).fg(ACCENT)
+            },
         ];
         for (d, day) in habit.days.iter().enumerate() {
             let cell = match (day.done, day.due) {
