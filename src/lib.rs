@@ -42,6 +42,8 @@ pub enum Error {
     NoReward,
     /// A rest upgrade of an Item that is already "+", or that the Hero does not hold.
     AlreadyUpgraded,
+    /// A Quest edit that raises its size, moves its due date later or removes it.
+    QuestLocked,
     /// The SQLite store failed.
     Store(rusqlite::Error),
 }
@@ -63,6 +65,12 @@ impl std::fmt::Display for Error {
             Error::NoConsumable => write!(f, "the Hero does not hold that Consumable"),
             Error::NoReward => write!(f, "there is no reward to pick"),
             Error::AlreadyUpgraded => write!(f, "this Item is already upgraded"),
+            Error::QuestLocked => {
+                write!(
+                    f,
+                    "a Quest's size can only go down and its due date only earlier"
+                )
+            }
             Error::Store(e) => e.fmt(f),
         }
     }
@@ -152,6 +160,45 @@ pub struct HabitDay {
     /// Whether a mark on this Game date counts towards the Streak.
     pub due: bool,
     pub done: bool,
+}
+
+/// How much the player resists a Quest, which sets the Gold it pays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum QuestSize {
+    S,
+    M,
+    L,
+}
+
+impl QuestSize {
+    fn key(self) -> &'static str {
+        match self {
+            QuestSize::S => "S",
+            QuestSize::M => "M",
+            QuestSize::L => "L",
+        }
+    }
+
+    fn from_key(key: &str) -> QuestSize {
+        match key {
+            "S" => QuestSize::S,
+            "M" => QuestSize::M,
+            "L" => QuestSize::L,
+            _ => unreachable!("unknown quest size {key}"),
+        }
+    }
+}
+
+/// Identifies a Quest across commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QuestId(i64);
+
+/// An open Quest as the Habits view shows it.
+pub struct QuestRow {
+    pub id: QuestId,
+    pub name: String,
+    pub size: QuestSize,
+    pub due: Option<NaiveDate>,
 }
 
 /// The type of a Node, visible on the map from the Run's first day.
@@ -373,6 +420,87 @@ impl Game {
         let gold = balance::habit_gold(ledger::streak(&periods, &frozen));
         let run = self.open_run()?;
         Ok(self.store.insert_gold(run.id, gold, recorded_at)?)
+    }
+
+    /// Adds a Quest created today, with an optional due date.
+    pub fn add_quest(
+        &mut self,
+        name: &str,
+        size: QuestSize,
+        due: Option<NaiveDate>,
+    ) -> Result<QuestId> {
+        let today = self.today()?;
+        Ok(QuestId(self.store.insert_quest(
+            name,
+            size.key(),
+            due,
+            today,
+        )?))
+    }
+
+    /// Renames a Quest and lowers its size or moves its due date earlier; fails with [`Error::QuestLocked`] otherwise.
+    pub fn edit_quest(
+        &mut self,
+        quest: QuestId,
+        name: &str,
+        size: QuestSize,
+        due: Option<NaiveDate>,
+    ) -> Result<()> {
+        self.today()?;
+        let stored = self.store.quest(quest.0)?;
+        // No due date counts as the latest one, so adding a due date moves it earlier.
+        let due_earlier = match (stored.due_on, due) {
+            (_, None) => stored.due_on.is_none(),
+            (None, Some(_)) => true,
+            (Some(old), Some(new)) => new <= old,
+        };
+        if size > QuestSize::from_key(&stored.size) || !due_earlier {
+            return Err(Error::QuestLocked);
+        }
+        Ok(self.store.update_quest(quest.0, name, size.key(), due)?)
+    }
+
+    /// Deletes a Quest; Gold it already paid stays in its Run.
+    pub fn delete_quest(&mut self, quest: QuestId) -> Result<()> {
+        self.today()?;
+        Ok(self.store.delete_quest(quest.0)?)
+    }
+
+    /// Completes a Quest, paying Gold into the open Run: by size once matured, as S when created today.
+    pub fn complete_quest(&mut self, quest: QuestId) -> Result<()> {
+        let today = self.today()?;
+        let stored = self.store.quest(quest.0)?;
+        if stored.completed_on.is_some() {
+            return Ok(());
+        }
+        let gold = if stored.created_on < today {
+            let on_time = stored.due_on.is_some_and(|due| today <= due);
+            balance::quest_gold(QuestSize::from_key(&stored.size))
+                + if on_time { balance::QUEST_DUE_BONUS } else { 0 }
+        } else {
+            balance::quest_gold(QuestSize::S)
+        };
+        let run = self.open_run()?;
+        let recorded_at = self.clock.now().to_utc();
+        Ok(self
+            .store
+            .complete_quest(quest.0, today, run.id, gold, recorded_at)?)
+    }
+
+    /// The open Quests, in creation order.
+    pub fn quests(&mut self) -> Result<Vec<QuestRow>> {
+        self.today()?;
+        Ok(self
+            .store
+            .open_quests()?
+            .into_iter()
+            .map(|q| QuestRow {
+                id: QuestId(q.id),
+                name: q.name,
+                size: QuestSize::from_key(&q.size),
+                due: q.due_on,
+            })
+            .collect())
     }
 
     /// The Habits view, in creation order.

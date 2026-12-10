@@ -1,13 +1,13 @@
-//! TUI: tabs, the Habits screen, the add/edit wizard and the Play flow with fights, rewards and rests over the Game core.
+//! TUI: tabs, the Habits screen with Quests, the add/edit wizard and the Play flow with fights, rewards and rests over the Game core.
 
 use std::error::Error;
 use std::time::{Duration, Instant};
 
-use chrono::{Datelike, Weekday, WeekdaySet};
+use chrono::{Datelike, NaiveDate, TimeDelta, Weekday, WeekdaySet};
 use habitrogue::fight::{Consumable, Fight, Item, Trait};
 use habitrogue::{
-    Game, Goods, HabitId, HabitRow, NodeKind, Offer, Preview, RestChoice, Reward, RunView,
-    Schedule, balance,
+    Game, Goods, HabitId, HabitRow, NodeKind, Offer, Preview, QuestId, QuestRow, QuestSize,
+    RestChoice, Reward, RunView, Schedule, balance,
 };
 use ratatui::{
     DefaultTerminal, Frame,
@@ -114,41 +114,86 @@ fn trait_sentence(t: Trait) -> String {
 }
 
 const KINDS: [&str; 3] = ["every day", "on fixed weekdays", "N times per week"];
+const REPEATS: [&str; 2] = ["it repeats  (a Habit)", "just once  (a Quest)"];
+/// Quest sizes with their felt-resistance anchors, smallest first.
+const SIZES: [(QuestSize, &str); 3] = [
+    (QuestSize::S, "S  I resist it a little"),
+    (QuestSize::M, "M  I resist it quite a bit"),
+    (QuestSize::L, "L  I really don't want to"),
+];
 
 enum Step {
     Name,
+    Repeats,
     Kind,
     Days,
     Times,
+    Size,
+    Due,
+}
+
+enum Editing {
+    Habit(HabitId),
+    Quest(QuestId),
 }
 
 struct Wizard {
-    editing: Option<HabitId>,
+    editing: Option<Editing>,
     step: Step,
     name: String,
+    quest: bool,
     kind: usize,
     days: WeekdaySet,
     day_cursor: Weekday,
     times: u8,
+    size: usize,
+    due: Option<NaiveDate>,
+    today: NaiveDate,
+    /// Why the last save was refused.
+    notice: Option<String>,
 }
 
 impl Wizard {
-    fn new(editing: Option<&HabitRow>) -> Wizard {
-        let mut wizard = Wizard {
-            editing: editing.map(|h| h.id),
+    fn new(today: NaiveDate) -> Wizard {
+        Wizard {
+            editing: None,
             step: Step::Name,
-            name: editing.map(|h| h.name.clone()).unwrap_or_default(),
+            name: String::new(),
+            quest: false,
             kind: 0,
             days: WeekdaySet::EMPTY,
             day_cursor: Weekday::Mon,
             times: 3,
+            size: 0,
+            due: None,
+            today,
+            notice: None,
+        }
+    }
+
+    fn edit_habit(habit: &HabitRow, today: NaiveDate) -> Wizard {
+        let mut wizard = Wizard {
+            editing: Some(Editing::Habit(habit.id)),
+            name: habit.name.clone(),
+            ..Wizard::new(today)
         };
-        match editing.map(|h| h.schedule) {
-            Some(Schedule::Weekdays(days)) => (wizard.kind, wizard.days) = (1, days),
-            Some(Schedule::TimesPerWeek(times)) => (wizard.kind, wizard.times) = (2, times),
-            _ => {}
+        match habit.schedule {
+            Schedule::Weekdays(days) => (wizard.kind, wizard.days) = (1, days),
+            Schedule::TimesPerWeek(times) => (wizard.kind, wizard.times) = (2, times),
+            Schedule::EveryDay => {}
         }
         wizard
+    }
+
+    fn edit_quest(quest: &QuestRow, today: NaiveDate) -> Wizard {
+        Wizard {
+            editing: Some(Editing::Quest(quest.id)),
+            name: quest.name.clone(),
+            quest: true,
+            size: SIZES.iter().position(|(s, _)| *s == quest.size).unwrap(),
+            due: quest.due,
+            ..Wizard::new(today)
+        }
     }
 
     fn schedule(&self) -> Schedule {
@@ -159,8 +204,23 @@ impl Wizard {
         }
     }
 
+    /// Editing skips the question whether it repeats.
+    fn skipped(&self) -> usize {
+        usize::from(self.editing.is_some())
+    }
+
+    fn step_number(&self) -> usize {
+        match self.step {
+            Step::Name => 1,
+            Step::Repeats => 2,
+            Step::Kind | Step::Size => 3 - self.skipped(),
+            Step::Days | Step::Times | Step::Due => 4 - self.skipped(),
+        }
+    }
+
     fn total_steps(&self) -> usize {
-        if self.kind == 0 { 2 } else { 3 }
+        let own = if self.quest || self.kind != 0 { 4 } else { 3 };
+        own - self.skipped()
     }
 }
 
@@ -203,6 +263,8 @@ struct App {
     wizard: Option<Wizard>,
     confirm_delete: bool,
     habits: Vec<HabitRow>,
+    /// The open Quests, listed below the Habits.
+    quests: Vec<QuestRow>,
     run: RunView,
     freezes: u32,
     play: Option<Play>,
@@ -225,6 +287,7 @@ pub fn run(mut game: Game) -> Result<(), Box<dyn Error>> {
         wizard: None,
         confirm_delete: false,
         habits: vec![],
+        quests: vec![],
         run,
         freezes: 0,
         play: None,
@@ -241,6 +304,7 @@ pub fn run(mut game: Game) -> Result<(), Box<dyn Error>> {
 fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<(), Box<dyn Error>> {
     loop {
         app.habits = app.game.habits()?;
+        app.quests = app.game.quests()?;
         let run = app.game.run()?;
         // A screen opened on a Run that has since closed points at Nodes and Items it no longer has.
         if run.opened_on != app.run.opened_on {
@@ -256,7 +320,9 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<(), Box<d
         };
         app.shop = app.game.shop().ok();
         app.rewards = app.game.rewards().ok();
-        app.cursor = app.cursor.min(app.habits.len().saturating_sub(1));
+        app.cursor = app
+            .cursor
+            .min((app.habits.len() + app.quests.len()).saturating_sub(1));
         terminal.draw(|f| draw(f, app))?;
         let tick = if matches!(app.play, Some(Play::Animate { .. })) {
             50
@@ -289,10 +355,12 @@ fn handle_key(app: &mut App, code: KeyCode) -> Result<bool, Box<dyn Error>> {
     }
     if app.confirm_delete {
         app.confirm_delete = false;
-        if code == KeyCode::Char('y')
-            && let Some(habit) = app.habits.get(app.cursor)
-        {
-            app.game.delete_habit(habit.id)?;
+        if code == KeyCode::Char('y') {
+            match selected(&app.habits, &app.quests, app.cursor) {
+                Some(Selected::Habit(habit)) => app.game.delete_habit(habit.id)?,
+                Some(Selected::Quest(quest)) => app.game.delete_quest(quest.id)?,
+                None => {}
+            }
         }
         return Ok(true);
     }
@@ -322,31 +390,61 @@ fn handle_key(app: &mut App, code: KeyCode) -> Result<bool, Box<dyn Error>> {
     Ok(true)
 }
 
+/// The Habit or Quest under the cursor of the Habits tab.
+enum Selected<'a> {
+    Habit(&'a HabitRow),
+    Quest(&'a QuestRow),
+}
+
+fn selected<'a>(
+    habits: &'a [HabitRow],
+    quests: &'a [QuestRow],
+    cursor: usize,
+) -> Option<Selected<'a>> {
+    match habits.get(cursor) {
+        Some(habit) => Some(Selected::Habit(habit)),
+        None => quests.get(cursor - habits.len()).map(Selected::Quest),
+    }
+}
+
 fn habits_key(app: &mut App, code: KeyCode) -> Result<(), Box<dyn Error>> {
-    let selected = app.habits.get(app.cursor);
+    let today = app.game.today()?;
+    let selected = selected(&app.habits, &app.quests, app.cursor);
+    let habit = match selected {
+        Some(Selected::Habit(habit)) => Some(habit),
+        _ => None,
+    };
     match code {
         KeyCode::Up | KeyCode::Char('k') => app.cursor = app.cursor.saturating_sub(1),
         KeyCode::Down | KeyCode::Char('j') => app.cursor += 1,
         KeyCode::Left | KeyCode::Char('h') => app.day = app.day.saturating_sub(1),
         KeyCode::Right | KeyCode::Char('l') => app.day = (app.day + 1).min(WINDOW - 1),
-        KeyCode::Char('a') => app.wizard = Some(Wizard::new(None)),
-        KeyCode::Char('e') if selected.is_some() => app.wizard = Some(Wizard::new(selected)),
+        KeyCode::Char('a') => app.wizard = Some(Wizard::new(today)),
+        KeyCode::Char('e') => {
+            app.wizard = match selected {
+                Some(Selected::Habit(habit)) => Some(Wizard::edit_habit(habit, today)),
+                Some(Selected::Quest(quest)) => Some(Wizard::edit_quest(quest, today)),
+                None => None,
+            }
+        }
         KeyCode::Char('d') if selected.is_some() => app.confirm_delete = true,
-        KeyCode::Char(' ') => {
-            if let Some(habit) = selected {
+        KeyCode::Char(' ') => match selected {
+            Some(Selected::Habit(habit)) => {
                 let date = habit.days[app.day].date;
                 match app.game.mark_habit_done(habit.id, date) {
                     Err(habitrogue::Error::OutsideWindow) => {}
                     result => result?,
                 }
             }
-        }
+            Some(Selected::Quest(quest)) => app.game.complete_quest(quest.id)?,
+            None => {}
+        },
         KeyCode::Char('f') => match app.game.buy_freeze() {
             Err(habitrogue::Error::NotEnoughGold | habitrogue::Error::FreezeCap) => {}
             result => result?,
         },
         KeyCode::Char('r') => {
-            if let Some(habit) = selected {
+            if let Some(habit) = habit {
                 match app.game.repair_streak(habit.id) {
                     Err(habitrogue::Error::NotRepairable | habitrogue::Error::NoFreeze) => {}
                     result => result?,
@@ -613,7 +711,39 @@ fn wizard_key(
         (Step::Name, KeyCode::Backspace) => {
             wizard.name.pop();
         }
-        (Step::Name, KeyCode::Enter) if !wizard.name.trim().is_empty() => wizard.step = Step::Kind,
+        (Step::Name, KeyCode::Enter) if !wizard.name.trim().is_empty() => {
+            wizard.step = match wizard.editing {
+                None => Step::Repeats,
+                Some(Editing::Habit(_)) => Step::Kind,
+                Some(Editing::Quest(_)) => Step::Size,
+            }
+        }
+        (Step::Repeats, KeyCode::Up | KeyCode::Char('k')) => wizard.quest = false,
+        (Step::Repeats, KeyCode::Down | KeyCode::Char('j')) => wizard.quest = true,
+        (Step::Repeats, KeyCode::Enter) => {
+            wizard.step = if wizard.quest { Step::Size } else { Step::Kind }
+        }
+        (Step::Size, KeyCode::Up | KeyCode::Char('k')) => {
+            wizard.size = wizard.size.saturating_sub(1)
+        }
+        (Step::Size, KeyCode::Down | KeyCode::Char('j')) => {
+            wizard.size = (wizard.size + 1).min(SIZES.len() - 1)
+        }
+        (Step::Size, KeyCode::Enter) => wizard.step = Step::Due,
+        (Step::Due, KeyCode::Left | KeyCode::Char('h')) => {
+            wizard.due = match wizard.due {
+                Some(due) if due != wizard.today => Some(due - TimeDelta::days(1)),
+                _ => None,
+            }
+        }
+        (Step::Due, KeyCode::Right | KeyCode::Char('l')) => {
+            wizard.due = Some(
+                wizard
+                    .due
+                    .map_or(wizard.today, |due| due + TimeDelta::days(1)),
+            )
+        }
+        (Step::Due, KeyCode::Enter) => return submit(app, wizard),
         (Step::Kind, KeyCode::Up | KeyCode::Char('k')) => {
             wizard.kind = wizard.kind.saturating_sub(1)
         }
@@ -653,10 +783,24 @@ fn wizard_key(
     Ok(Some(wizard))
 }
 
-fn submit(app: &mut App, wizard: Wizard) -> Result<Option<Wizard>, Box<dyn Error>> {
+fn submit(app: &mut App, mut wizard: Wizard) -> Result<Option<Wizard>, Box<dyn Error>> {
     let name = wizard.name.trim();
+    let size = SIZES[wizard.size].0;
     match wizard.editing {
-        Some(habit) => app.game.edit_habit(habit, name, wizard.schedule())?,
+        Some(Editing::Habit(habit)) => app.game.edit_habit(habit, name, wizard.schedule())?,
+        Some(Editing::Quest(quest)) => match app.game.edit_quest(quest, name, size, wizard.due) {
+            Err(e @ habitrogue::Error::QuestLocked) => {
+                // Back to the size, so both locked fields can be corrected without losing the draft.
+                wizard.notice = Some(e.to_string());
+                wizard.step = Step::Size;
+                return Ok(Some(wizard));
+            }
+            result => result?,
+        },
+        None if wizard.quest => {
+            app.game.add_quest(name, size, wizard.due)?;
+            app.cursor = app.habits.len() + app.quests.len();
+        }
         None => {
             app.game.add_habit(name, wizard.schedule())?;
             app.cursor = app.habits.len();
@@ -737,7 +881,14 @@ fn draw(f: &mut Frame, app: &App) {
     let hint: &[(&str, &str)] = match (&app.wizard, app.tab) {
         (Some(w), _) => match w.step {
             Step::Name => &[("enter", "next"), ("esc", "cancel")],
-            Step::Kind => &[("up/down", "choose"), ("enter", "next"), ("esc", "cancel")],
+            Step::Repeats | Step::Kind | Step::Size => {
+                &[("up/down", "choose"), ("enter", "next"), ("esc", "cancel")]
+            }
+            Step::Due => &[
+                ("left/right", "change"),
+                ("enter", "save"),
+                ("esc", "cancel"),
+            ],
             Step::Days => &[
                 ("left/right", "move"),
                 ("space", "toggle"),
@@ -751,6 +902,13 @@ fn draw(f: &mut Frame, app: &App) {
             ],
         },
         (None, HABITS_TAB) if app.confirm_delete => &[("y", "delete"), ("any key", "keep")],
+        (None, HABITS_TAB) if app.cursor >= app.habits.len() => &[
+            ("up/down", "move"),
+            ("space", "complete"),
+            ("a", "add"),
+            ("e/d", "edit/delete"),
+            ("f", "buy freeze"),
+        ],
         (None, HABITS_TAB) => &[
             ("arrows", "move"),
             ("space", "done"),
@@ -825,13 +983,61 @@ fn draw_habits(f: &mut Frame, app: &App, area: Rect) {
         ]),
         Line::from(""),
     ];
-    let Some(first) = app.habits.first() else {
+    if app.habits.is_empty() && app.quests.is_empty() {
         lines.push(Line::from(
-            "   No Habits yet. Press a to add one.".dark_gray(),
+            "   No Habits or Quests yet. Press a to add one.".dark_gray(),
         ));
         f.render_widget(Paragraph::new(lines), area);
         return;
-    };
+    }
+    if let Some(first) = app.habits.first() {
+        habit_lines(app, first, &mut lines);
+    }
+    if !app.quests.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from("Quests".bold()));
+        lines.push(Line::from(""));
+    }
+    for (i, quest) in app.quests.iter().enumerate() {
+        let selected = app.habits.len() + i == app.cursor;
+        lines.push(Line::from(vec![
+            if selected {
+                " > ".fg(ACCENT)
+            } else {
+                "   ".into()
+            },
+            Span::styled(
+                format!("{:<22}", truncate(&quest.name, 20)),
+                if selected {
+                    Style::new().bold()
+                } else {
+                    Style::new()
+                },
+            ),
+            format!("size {:?}", quest.size).magenta(),
+            quest
+                .due
+                .map(|due| format!("   due {}", due.format("%a %d %b")))
+                .unwrap_or_default()
+                .dark_gray(),
+        ]));
+    }
+    if app.confirm_delete {
+        let warning = match selected(&app.habits, &app.quests, app.cursor) {
+            Some(Selected::Habit(habit)) => {
+                format!("   Delete {}? Its Streak and history go too.", habit.name)
+            }
+            Some(Selected::Quest(quest)) => format!("   Delete {}?", quest.name),
+            None => String::new(),
+        };
+        lines.push(Line::from(""));
+        lines.push(Line::from(warning.red()));
+    }
+    f.render_widget(Paragraph::new(lines), area);
+}
+
+/// The Habits table with its 7-day window, headed by the dates of `first`.
+fn habit_lines(app: &App, first: &HabitRow, lines: &mut Vec<Line<'static>>) {
     let mut header = vec![format!("   {:<22}{:<18}{:>6}  ", "", "", "streak").dark_gray()];
     for (i, day) in first.days.iter().enumerate() {
         let label = if i == WINDOW - 1 {
@@ -880,17 +1086,6 @@ fn draw_habits(f: &mut Frame, app: &App, area: Rect) {
         }
         lines.push(Line::from(spans));
     }
-    if app.confirm_delete {
-        lines.push(Line::from(""));
-        lines.push(Line::from(
-            format!(
-                "   Delete {}? Its Streak and history go too.",
-                app.habits[app.cursor].name
-            )
-            .red(),
-        ));
-    }
-    f.render_widget(Paragraph::new(lines), area);
 }
 
 fn truncate(text: &str, max: usize) -> String {
@@ -909,16 +1104,28 @@ fn schedule_label(schedule: Schedule) -> String {
 }
 
 fn draw_wizard(f: &mut Frame, wizard: &Wizard, area: Rect) {
-    let [popup] = Layout::vertical([Constraint::Length(10)])
+    let [popup] = Layout::vertical([Constraint::Length(12)])
         .flex(Flex::Center)
         .areas(area);
-    let [popup] = Layout::horizontal([Constraint::Length(50)])
+    let [popup] = Layout::horizontal([Constraint::Length(56)])
         .flex(Flex::Center)
         .areas(popup);
     f.render_widget(Clear, popup);
-    let (step, question, body) = match wizard.step {
+    let options = |labels: &[&'static str], cursor: usize| -> Vec<Line<'static>> {
+        labels
+            .iter()
+            .enumerate()
+            .map(|(i, label)| {
+                if i == cursor {
+                    Line::from(vec![" > ".fg(ACCENT), label.bold()])
+                } else {
+                    Line::from(format!("   {label}").dark_gray())
+                }
+            })
+            .collect()
+    };
+    let (question, body) = match wizard.step {
         Step::Name => (
-            1,
             "What do you want to do?",
             vec![Line::from(vec![
                 "  ".into(),
@@ -926,20 +1133,28 @@ fn draw_wizard(f: &mut Frame, wizard: &Wizard, area: Rect) {
                 "_".fg(ACCENT),
             ])],
         ),
-        Step::Kind => (
-            2,
-            "How often?",
-            KINDS
-                .iter()
-                .enumerate()
-                .map(|(i, kind)| {
-                    if i == wizard.kind {
-                        Line::from(vec![" > ".fg(ACCENT), kind.bold()])
-                    } else {
-                        Line::from(format!("   {kind}").dark_gray())
-                    }
-                })
-                .collect(),
+        Step::Repeats => (
+            "Does it repeat?",
+            options(&REPEATS, usize::from(wizard.quest)),
+        ),
+        Step::Kind => ("How often?", options(&KINDS, wizard.kind)),
+        Step::Size => (
+            "How much do you resist doing it?",
+            options(&SIZES.map(|(_, label)| label), wizard.size),
+        ),
+        Step::Due => (
+            "Is it due by a date?",
+            vec![Line::from(vec![
+                "  < ".dark_gray(),
+                wizard
+                    .due
+                    .map_or("no due date".to_string(), |due| {
+                        due.format("%a %d %b").to_string()
+                    })
+                    .fg(ACCENT)
+                    .bold(),
+                " >".dark_gray(),
+            ])],
         ),
         Step::Days => {
             let mut spans = vec![" ".into()];
@@ -956,10 +1171,9 @@ fn draw_wizard(f: &mut Frame, wizard: &Wizard, area: Rect) {
                     cell
                 });
             }
-            (3, "Which days?", vec![Line::from(spans)])
+            ("Which days?", vec![Line::from(spans)])
         }
         Step::Times => (
-            3,
             "How many times per week?",
             vec![Line::from(vec![
                 "  < ".dark_gray(),
@@ -969,12 +1183,18 @@ fn draw_wizard(f: &mut Frame, wizard: &Wizard, area: Rect) {
         ),
     };
     let mut lines = vec![
-        Line::from(format!("Step {step} of {}", wizard.total_steps()).dark_gray()),
+        Line::from(
+            format!("Step {} of {}", wizard.step_number(), wizard.total_steps()).dark_gray(),
+        ),
         Line::from(""),
         Line::from(question.bold()),
         Line::from(""),
     ];
     lines.extend(body);
+    if let Some(notice) = &wizard.notice {
+        lines.push(Line::from(""));
+        lines.push(Line::from(format!("{notice}.").red()));
+    }
     let title = if wizard.editing.is_some() {
         " Edit "
     } else {
@@ -984,7 +1204,12 @@ fn draw_wizard(f: &mut Frame, wizard: &Wizard, area: Rect) {
         .border_set(ASCII_BORDER)
         .border_style(Style::new().fg(ACCENT))
         .title(title);
-    f.render_widget(Paragraph::new(lines).block(block), popup);
+    f.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(block),
+        popup,
+    );
 }
 
 fn draw_hint(f: &mut Frame, pairs: &[(&str, &str)], area: Rect) {
