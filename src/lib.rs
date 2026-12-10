@@ -2,6 +2,7 @@
 
 pub mod balance;
 mod calendar;
+pub mod fight;
 mod ledger;
 mod run;
 mod store;
@@ -27,6 +28,8 @@ pub enum Error {
     NoStep,
     /// A Node of a type that cannot be played yet.
     NotPlayable,
+    /// A Node chosen after the Hero fell, which closes the Run until the next Monday.
+    RunClosed,
     /// The SQLite store failed.
     Store(rusqlite::Error),
 }
@@ -41,6 +44,7 @@ impl std::fmt::Display for Error {
             Error::NoFreeze => write!(f, "no Freeze left"),
             Error::NoStep => write!(f, "no Step left"),
             Error::NotPlayable => write!(f, "this Node cannot be played yet"),
+            Error::RunClosed => write!(f, "the Run is closed"),
             Error::Store(e) => e.fmt(f),
         }
     }
@@ -150,6 +154,12 @@ pub struct Hero {
     pub def: u32,
 }
 
+/// The Preview of a fight Node: its enemy and the exact outcome of fighting it now.
+pub struct Preview {
+    pub enemy: fight::Enemy,
+    pub fight: fight::Fight,
+}
+
 /// The open Run as the header, Play and the Run tab show it.
 pub struct RunView {
     pub opened_on: NaiveDate,
@@ -164,6 +174,8 @@ pub struct RunView {
     /// Layers passed, which is the index of the next layer to choose from.
     pub layer: usize,
     pub hero: Hero,
+    /// Whether the Hero fell, closing the Run early; the next Run still opens on `closes_on`.
+    pub closed: bool,
 }
 
 /// The Game core over one SQLite store.
@@ -298,11 +310,13 @@ impl Game {
         let plays = self.store.plays(run.id)?;
         let map = run::map(run.seed);
         let played: Vec<usize> = plays.iter().map(|(node, _)| *node).collect();
+        let hp = run::hero_hp(run.seed, &played);
         Ok(RunView {
             steps: steps_left(&run, &plays, today),
             layer: plays.len(),
+            closed: hp == 0,
             hero: Hero {
-                hp: run::hero_hp(&map, &played),
+                hp,
                 max_hp: balance::HERO_HP,
                 atk: balance::HERO_ATK,
                 def: balance::HERO_DEF,
@@ -314,19 +328,37 @@ impl Game {
         })
     }
 
-    /// Plays the `node`th Node of the next layer, spending a Step; fails with [`Error::NoStep`] or [`Error::NotPlayable`].
+    /// Plays the `node`th Node of the next layer, spending a Step; fails with [`Error::RunClosed`], [`Error::NoStep`] or [`Error::NotPlayable`].
     pub fn choose_node(&mut self, node: usize) -> Result<()> {
         let run = self.open_run()?;
         let today = self.today()?;
         let plays = self.store.plays(run.id)?;
+        let played: Vec<usize> = plays.iter().map(|(node, _)| *node).collect();
+        if run::hero_hp(run.seed, &played) == 0 {
+            return Err(Error::RunClosed);
+        }
         if steps_left(&run, &plays, today) == 0 {
             return Err(Error::NoStep);
         }
-        if run::map(run.seed)[plays.len()][node] != NodeKind::Rest {
+        if ![NodeKind::Rest, NodeKind::Fight].contains(&run::map(run.seed)[plays.len()][node]) {
             return Err(Error::NotPlayable);
         }
         let recorded_at = self.clock.now().to_utc();
         Ok(self.store.insert_play(run.id, node, today, recorded_at)?)
+    }
+
+    /// The Preview of the `node`th Node of the next layer; fails with [`Error::NotPlayable`] if it is not a fight.
+    pub fn preview(&mut self, node: usize) -> Result<Preview> {
+        let run = self.open_run()?;
+        let plays = self.store.plays(run.id)?;
+        let layer = plays.len();
+        if run::map(run.seed)[layer][node] != NodeKind::Fight {
+            return Err(Error::NotPlayable);
+        }
+        let played: Vec<usize> = plays.iter().map(|(node, _)| *node).collect();
+        let enemy = run::enemy(run.seed, layer, node);
+        let fight = fight::resolve(&run::hero(run::hero_hp(run.seed, &played)), &enemy);
+        Ok(Preview { enemy, fight })
     }
 
     /// Buys a Freeze with the open Run's Gold; fails with [`Error::FreezeCap`] at the cap or [`Error::NotEnoughGold`].

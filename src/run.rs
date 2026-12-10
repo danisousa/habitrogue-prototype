@@ -1,9 +1,10 @@
-//! Run engine: map generation from a Run's seed, Step accrual and the Hero's HP.
+//! Run engine: map and enemy generation from a Run's seed, Step accrual and the Hero's HP.
 
 use chrono::NaiveDate;
 
 use crate::NodeKind;
 use crate::balance;
+use crate::fight::{self, Enemy, Fighter};
 
 /// Steps left today: one accrues per Game date from `opened_on`, banked up to [`balance::STEP_CAP`], minus those spent on `played_on` dates.
 pub fn steps(opened_on: NaiveDate, today: NaiveDate, played_on: &[NaiveDate]) -> u32 {
@@ -15,15 +16,40 @@ pub fn steps(opened_on: NaiveDate, today: NaiveDate, played_on: &[NaiveDate]) ->
     steps
 }
 
-/// The Hero's HP after the Nodes played, each `node` an index into its layer of `map`.
-pub fn hero_hp(map: &[Vec<NodeKind>], played: &[usize]) -> u32 {
+/// The Hero at `hp` with its base ATK and DEF.
+pub fn hero(hp: u32) -> Fighter {
+    Fighter {
+        hp,
+        atk: balance::HERO_ATK,
+        def: balance::HERO_DEF,
+    }
+}
+
+/// The Hero's HP after the Nodes played, each `node` an index into its layer of the map for `seed`.
+pub fn hero_hp(seed: u64, played: &[usize]) -> u32 {
+    let map = map(seed);
     let mut hp = balance::HERO_HP;
     for (layer, node) in played.iter().enumerate() {
-        if map[layer][*node] == NodeKind::Rest {
-            hp = (hp + balance::REST_HEAL).min(balance::HERO_HP);
+        match map[layer][*node] {
+            NodeKind::Rest => hp = (hp + balance::REST_HEAL).min(balance::HERO_HP),
+            NodeKind::Fight => hp = fight::resolve(&hero(hp), &enemy(seed, layer, *node)).hero_hp,
+            _ => {}
         }
     }
     hp
+}
+
+/// The enemy of the fight Node at `node` in `layer` of the map for `seed`, from [`balance::ENEMIES`].
+pub fn enemy(seed: u64, layer: usize, node: usize) -> Enemy {
+    // Mixing the position in keeps each Node's enemy independent of how the map was drawn.
+    let mut rng = Rng(seed ^ ((layer * 8 + node + 1) as u64).wrapping_mul(0xD6E8_FEB8_6659_FD93));
+    let at = (layer + rng.below(2) as usize).min(balance::ENEMIES.len() - 1);
+    let (name, hp, atk, def, trait_) = balance::ENEMIES[at];
+    Enemy {
+        name,
+        stats: Fighter { hp, atk, def },
+        traits: vec![trait_],
+    }
 }
 
 /// Layers of choices before the Boss.
