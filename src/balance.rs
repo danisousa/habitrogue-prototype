@@ -1,7 +1,7 @@
 //! Balance: every tunable number of the game, in one place.
 
 use crate::fight::{Consumable, Item, Trait};
-use crate::{NodeKind, QuestSize};
+use crate::{NodeKind, Outcome, QuestSize};
 
 /// Gold a Habit completion pays at Streak 0.
 pub const HABIT_BASE_GOLD: u32 = 10;
@@ -80,6 +80,59 @@ pub const NODE_WEIGHTS: [(NodeKind, u64); 4] = [
     (NodeKind::Event, 20),
     (NodeKind::Shop, 15),
     (NodeKind::Rest, 15),
+];
+
+/// An event as `(name, text, options)`, with each option's label and full outcome.
+pub type EventDef = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, Outcome)],
+);
+
+/// Every event an event Node can draw.
+pub const EVENTS: [EventDef; 4] = [
+    (
+        "The humming shrine",
+        "A cracked shrine hums in the reeds.",
+        &[
+            ("Drink from the font", Outcome::hp(10)),
+            (
+                "Smash the shrine",
+                Outcome::hp(-6).gain(&[Consumable::Whetstone]),
+            ),
+            ("Walk on", Outcome::NOTHING),
+        ],
+    ),
+    (
+        "The wandering smith",
+        "A smith on the road eyes your Whetstone.",
+        &[
+            (
+                "Trade the Whetstone",
+                Outcome::spend(Consumable::Whetstone).item(Item::IronSword),
+            ),
+            ("Walk on", Outcome::NOTHING),
+        ],
+    ),
+    (
+        "The frozen pond",
+        "Something glints under the ice.",
+        &[
+            ("Chip the ice", Outcome::hp(-5).freezes(1)),
+            ("Walk on", Outcome::NOTHING),
+        ],
+    ),
+    (
+        "The abandoned camp",
+        "A camp left in a hurry. There is time to grab one thing.",
+        &[
+            ("Take the shield", Outcome::NOTHING.item(Item::Buckler)),
+            (
+                "Take the satchel",
+                Outcome::NOTHING.gain(&[Consumable::HealingDraught, Consumable::AcidFlask]),
+            ),
+        ],
+    ),
 ];
 
 /// Gold a matured Quest of `size` pays, without the due-date bonus.

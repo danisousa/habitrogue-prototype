@@ -98,6 +98,14 @@ const MIGRATIONS: &[&str] = &[
         completed_at TEXT
     );
 ",
+    "
+    CREATE TABLE event_choices (
+        run_id INTEGER NOT NULL REFERENCES runs (id),
+        layer INTEGER NOT NULL,
+        option INTEGER NOT NULL,
+        freezes INTEGER NOT NULL
+    );
+",
 ];
 
 /// A Habit row with its latest Schedule key.
@@ -350,11 +358,12 @@ impl Store {
         tx.commit()
     }
 
-    /// Freezes held: bought or picked as a reward, minus spent and not refunded.
+    /// Freezes held: bought, picked as a reward or found at an event, minus spent and not refunded.
     pub fn freezes(&self) -> Result<u32> {
         self.conn.query_row(
             "SELECT (SELECT COUNT(*) FROM freeze_purchases)
                   + (SELECT COUNT(*) FROM rewards WHERE reward = 'freeze')
+                  + (SELECT COALESCE(SUM(freezes), 0) FROM event_choices)
                   - (SELECT COUNT(*) FROM freeze_spends WHERE refunded_on IS NULL)",
             [],
             |r| r.get(0),
@@ -442,7 +451,7 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Records the Node chosen in `layer` of a Run, by its position in that layer, with the Consumables spent on it or the Item upgraded there by its position.
+    /// Records the Node chosen in `layer` of a Run, by its position in that layer, with the Consumables spent on it, the Item upgraded there by its position or the event option taken with the Freezes it gave.
     #[allow(clippy::too_many_arguments)]
     pub fn insert_play(
         &mut self,
@@ -451,6 +460,7 @@ impl Store {
         node: usize,
         consumables: &[&str],
         upgrade: Option<usize>,
+        event: Option<(usize, u32)>,
         played_on: NaiveDate,
         recorded_at: DateTime<Utc>,
     ) -> Result<()> {
@@ -469,6 +479,12 @@ impl Store {
             tx.execute(
                 "INSERT INTO rest_upgrades (run_id, layer, item) VALUES (?1, ?2, ?3)",
                 (run_id, layer as i64, item as i64),
+            )?;
+        }
+        if let Some((option, freezes)) = event {
+            tx.execute(
+                "INSERT INTO event_choices (run_id, layer, option, freezes) VALUES (?1, ?2, ?3, ?4)",
+                (run_id, layer as i64, option as i64, freezes),
             )?;
         }
         tx.commit()
@@ -542,6 +558,17 @@ impl Store {
             .prepare("SELECT layer, reward FROM rewards WHERE run_id = ?1 ORDER BY rowid")?;
         stmt.query_map([run_id], |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?)))?
             .collect()
+    }
+
+    /// The event options taken in a Run as `(layer, option)`.
+    pub fn event_choices(&self, run_id: i64) -> Result<Vec<(usize, usize)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT layer, option FROM event_choices WHERE run_id = ?1")?;
+        stmt.query_map([run_id], |r| {
+            Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)? as usize))
+        })?
+        .collect()
     }
 
     /// The Consumables spent in a Run's fights as `(layer, consumable)`.
