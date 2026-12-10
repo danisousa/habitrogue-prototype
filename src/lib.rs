@@ -14,6 +14,14 @@ use store::Store;
 pub enum Error {
     /// A mark for a Game date that is not today, one of the 7 previous Game dates, or on or after the Habit's creation.
     OutsideWindow,
+    /// A Freeze purchase with less Gold in the open Run than its price.
+    NotEnoughGold,
+    /// A Freeze purchase while already holding the cap.
+    FreezeCap,
+    /// A repair for a Habit whose Streak is not broken or whose misses are more than 7 days old.
+    NotRepairable,
+    /// A repair while holding no Freeze.
+    NoFreeze,
     /// The SQLite store failed.
     Store(rusqlite::Error),
 }
@@ -22,6 +30,10 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Error::OutsideWindow => write!(f, "the Game date is outside the 7-day window"),
+            Error::NotEnoughGold => write!(f, "not enough Gold in the open Run"),
+            Error::FreezeCap => write!(f, "already holding the most Freezes"),
+            Error::NotRepairable => write!(f, "the Streak cannot be repaired"),
+            Error::NoFreeze => write!(f, "no Freeze left"),
             Error::Store(e) => e.fmt(f),
         }
     }
@@ -99,6 +111,8 @@ pub struct HabitRow {
     pub schedule: Schedule,
     pub done_today: bool,
     pub streak: u32,
+    /// Whether the broken Streak can still be restored by spending Freezes.
+    pub repairable: bool,
     /// Today and the 7 previous Game dates, oldest first.
     pub days: Vec<HabitDay>,
 }
@@ -174,6 +188,7 @@ impl Game {
 
     /// Deletes a Habit with its Schedule history and marks.
     pub fn delete_habit(&mut self, habit: HabitId) -> Result<()> {
+        self.today()?;
         Ok(self.store.delete_habit(habit.0)?)
     }
 
@@ -196,7 +211,17 @@ impl Game {
         if !ledger::counts(&history, &marks, counts_for) {
             return Ok(());
         }
-        let gold = balance::habit_gold(ledger::streak(&history, &marks, today));
+        let periods = ledger::periods(&history, &marks, today);
+        let frozen = self.store.frozen_periods(habit.0)?;
+        let period = periods
+            .iter()
+            .find(|p| (p.start..=p.end).contains(&counts_for))
+            .unwrap();
+        if period.fulfilled && frozen.contains(&period.end) {
+            self.store.refund_freeze(habit.0, period.end, today)?;
+        }
+        let frozen = self.store.frozen_periods(habit.0)?;
+        let gold = balance::habit_gold(ledger::streak(&periods, &frozen));
         let run = self.open_run()?;
         Ok(self.store.insert_gold(run.id, gold, recorded_at)?)
     }
@@ -210,10 +235,13 @@ impl Game {
             .map(|h| {
                 let history = self.schedule_history(h.id)?;
                 let marks = self.store.marks(h.id)?;
+                let periods = ledger::periods(&history, &marks, today);
+                let frozen = self.store.frozen_periods(h.id)?;
                 Ok(HabitRow {
                     id: HabitId(h.id),
                     done_today: marks.contains(&today),
-                    streak: ledger::streak(&history, &marks, today),
+                    streak: ledger::streak(&periods, &frozen),
+                    repairable: ledger::repairable(&periods, &frozen, today),
                     days: (0..=7)
                         .rev()
                         .map(|back| {
@@ -242,6 +270,44 @@ impl Game {
         })
     }
 
+    /// Buys a Freeze with the open Run's Gold; fails with [`Error::FreezeCap`] at the cap or [`Error::NotEnoughGold`].
+    pub fn buy_freeze(&mut self) -> Result<()> {
+        let run = self.open_run()?;
+        if self.store.freezes()? >= balance::FREEZE_CAP {
+            return Err(Error::FreezeCap);
+        }
+        if self.store.gold(run.id)? < balance::FREEZE_PRICE {
+            return Err(Error::NotEnoughGold);
+        }
+        let recorded_at = self.clock.now().to_utc();
+        Ok(self
+            .store
+            .buy_freeze(run.id, balance::FREEZE_PRICE, recorded_at)?)
+    }
+
+    /// Spends a Freeze on the newest miss breaking a Habit's Streak; fails with [`Error::NotRepairable`] or [`Error::NoFreeze`].
+    pub fn repair_streak(&mut self, habit: HabitId) -> Result<()> {
+        let today = self.today()?;
+        let history = self.schedule_history(habit.0)?;
+        let marks = self.store.marks(habit.0)?;
+        let periods = ledger::periods(&history, &marks, today);
+        let frozen = self.store.frozen_periods(habit.0)?;
+        if !ledger::repairable(&periods, &frozen, today) {
+            return Err(Error::NotRepairable);
+        }
+        if self.store.freezes()? == 0 {
+            return Err(Error::NoFreeze);
+        }
+        let miss = &periods[ledger::break_at(&periods, &frozen).unwrap()];
+        Ok(self.store.spend_freeze(habit.0, miss.end, today)?)
+    }
+
+    /// The Freezes the player holds, which persist across Runs.
+    pub fn freezes(&mut self) -> Result<u32> {
+        self.today()?;
+        Ok(self.store.freezes()?)
+    }
+
     fn open_run(&mut self) -> Result<store::StoredRun> {
         let today = self.today()?;
         let opened_on = match self.store.latest_run()? {
@@ -267,15 +333,47 @@ impl Game {
             .collect())
     }
 
-    /// Today's Game date, which never goes backwards when the clock does.
+    /// Today's Game date, which never goes backwards when the clock does; closing periods spend Freezes as it moves on.
     pub fn today(&mut self) -> Result<NaiveDate> {
         let now = calendar::game_date(self.clock.now());
         match self.store.last_seen_game_date()? {
             Some(seen) if seen >= now => Ok(seen),
-            _ => {
+            seen => {
                 self.store.set_last_seen_game_date(now)?;
+                if let Some(seen) = seen {
+                    self.spend_freezes_on_misses(seen, now)?;
+                }
                 Ok(now)
             }
         }
+    }
+
+    /// Spends Freezes, oldest miss first, on the periods that closed after `seen` with a Streak to protect.
+    fn spend_freezes_on_misses(&mut self, seen: NaiveDate, today: NaiveDate) -> Result<()> {
+        let mut misses = vec![];
+        for habit in self.store.habits()? {
+            let history = self.schedule_history(habit.id)?;
+            let marks = self.store.marks(habit.id)?;
+            for period in ledger::periods(&history, &marks, today) {
+                if period.closed && !period.fulfilled && period.end >= seen {
+                    misses.push((period.end, habit.id));
+                }
+            }
+        }
+        misses.sort();
+        for (end, habit) in misses {
+            if self.store.freezes()? == 0 {
+                break;
+            }
+            let history = self.schedule_history(habit)?;
+            let marks = self.store.marks(habit)?;
+            let periods = ledger::periods(&history, &marks, today);
+            let frozen = self.store.frozen_periods(habit)?;
+            let behind = periods.iter().position(|p| p.end == end).unwrap() + 1;
+            if ledger::streak(&periods[behind..], &frozen) > 0 {
+                self.store.spend_freeze(habit, end, today)?;
+            }
+        }
+        Ok(())
     }
 }

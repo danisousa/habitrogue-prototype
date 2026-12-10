@@ -39,6 +39,18 @@ const MIGRATIONS: &[&str] = &[
         recorded_at TEXT NOT NULL
     );
 ",
+    "
+    CREATE TABLE freeze_purchases (
+        run_id INTEGER NOT NULL REFERENCES runs (id),
+        recorded_at TEXT NOT NULL
+    );
+    CREATE TABLE freeze_spends (
+        habit_id INTEGER,
+        period_end TEXT NOT NULL,
+        spent_on TEXT NOT NULL,
+        refunded_on TEXT
+    );
+",
 ];
 
 /// A Habit row with its latest Schedule key.
@@ -117,6 +129,11 @@ impl Store {
             "DELETE FROM habit_schedules WHERE habit_id = ?1",
             [habit_id],
         )?;
+        // Freezes spent on a deleted Habit stay spent, detached so a reused id does not inherit them.
+        tx.execute(
+            "UPDATE freeze_spends SET habit_id = NULL WHERE habit_id = ?1",
+            [habit_id],
+        )?;
         tx.execute("DELETE FROM habits WHERE id = ?1", [habit_id])?;
         tx.commit()
     }
@@ -161,6 +178,62 @@ impl Store {
             (run_id, amount, recorded_at),
         )?;
         Ok(())
+    }
+
+    /// Buys a Freeze with Gold from a Run.
+    pub fn buy_freeze(
+        &mut self,
+        run_id: i64,
+        price: u32,
+        recorded_at: DateTime<Utc>,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO freeze_purchases (run_id, recorded_at) VALUES (?1, ?2)",
+            (run_id, recorded_at),
+        )?;
+        tx.execute(
+            "INSERT INTO gold_ledger (run_id, amount, recorded_at) VALUES (?1, ?2, ?3)",
+            (run_id, -i64::from(price), recorded_at),
+        )?;
+        tx.commit()
+    }
+
+    /// Freezes held: bought minus spent and not refunded.
+    pub fn freezes(&self) -> Result<u32> {
+        self.conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM freeze_purchases)
+                  - (SELECT COUNT(*) FROM freeze_spends WHERE refunded_on IS NULL)",
+            [],
+            |r| r.get(0),
+        )
+    }
+
+    /// Spends a Freeze on the Habit period ending `period_end`.
+    pub fn spend_freeze(&self, habit_id: i64, period_end: NaiveDate, on: NaiveDate) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO freeze_spends (habit_id, period_end, spent_on) VALUES (?1, ?2, ?3)",
+            (habit_id, period_end, on),
+        )?;
+        Ok(())
+    }
+
+    /// Refunds the Freeze spent on the Habit period ending `period_end`.
+    pub fn refund_freeze(&self, habit_id: i64, period_end: NaiveDate, on: NaiveDate) -> Result<()> {
+        self.conn.execute(
+            "UPDATE freeze_spends SET refunded_on = ?3
+             WHERE habit_id = ?1 AND period_end = ?2 AND refunded_on IS NULL",
+            (habit_id, period_end, on),
+        )?;
+        Ok(())
+    }
+
+    /// The ends of a Habit's periods a Freeze covers.
+    pub fn frozen_periods(&self, habit_id: i64) -> Result<Vec<NaiveDate>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT period_end FROM freeze_spends WHERE habit_id = ?1 AND refunded_on IS NULL",
+        )?;
+        stmt.query_map([habit_id], |r| r.get(0))?.collect()
     }
 
     /// The Gold balance of a Run.
