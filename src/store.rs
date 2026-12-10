@@ -87,6 +87,17 @@ const MIGRATIONS: &[&str] = &[
         item INTEGER NOT NULL
     );
 ",
+    "
+    CREATE TABLE quests (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        size TEXT NOT NULL,
+        due_on TEXT,
+        created_on TEXT NOT NULL,
+        completed_on TEXT,
+        completed_at TEXT
+    );
+",
 ];
 
 /// A Habit row with its latest Schedule key.
@@ -94,6 +105,27 @@ pub struct StoredHabit {
     pub id: i64,
     pub name: String,
     pub schedule: String,
+}
+
+/// A Quest row.
+pub struct StoredQuest {
+    pub id: i64,
+    pub name: String,
+    pub size: String,
+    pub due_on: Option<NaiveDate>,
+    pub created_on: NaiveDate,
+    pub completed_on: Option<NaiveDate>,
+}
+
+fn stored_quest(r: &rusqlite::Row) -> Result<StoredQuest> {
+    Ok(StoredQuest {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        size: r.get(2)?,
+        due_on: r.get(3)?,
+        created_on: r.get(4)?,
+        completed_on: r.get(5)?,
+    })
 }
 
 /// A Run row.
@@ -208,6 +240,82 @@ impl Store {
             (habit_id, counts_for, recorded_on, recorded_at),
         )?;
         Ok(inserted == 1)
+    }
+
+    /// Inserts a Quest created on `created_on`; returns its id.
+    pub fn insert_quest(
+        &self,
+        name: &str,
+        size: &str,
+        due_on: Option<NaiveDate>,
+        created_on: NaiveDate,
+    ) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO quests (name, size, due_on, created_on) VALUES (?1, ?2, ?3, ?4)",
+            (name, size, due_on, created_on),
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// The Quest with `quest_id`.
+    pub fn quest(&self, quest_id: i64) -> Result<StoredQuest> {
+        self.conn.query_row(
+            "SELECT id, name, size, due_on, created_on, completed_on FROM quests WHERE id = ?1",
+            [quest_id],
+            stored_quest,
+        )
+    }
+
+    /// Sets a Quest's name, size and due date.
+    pub fn update_quest(
+        &self,
+        quest_id: i64,
+        name: &str,
+        size: &str,
+        due_on: Option<NaiveDate>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE quests SET name = ?2, size = ?3, due_on = ?4 WHERE id = ?1",
+            (quest_id, name, size, due_on),
+        )?;
+        Ok(())
+    }
+
+    /// Deletes a Quest.
+    pub fn delete_quest(&self, quest_id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM quests WHERE id = ?1", [quest_id])?;
+        Ok(())
+    }
+
+    /// The Quests not yet completed, in creation order.
+    pub fn open_quests(&self) -> Result<Vec<StoredQuest>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, size, due_on, created_on, completed_on FROM quests
+             WHERE completed_on IS NULL ORDER BY id",
+        )?;
+        stmt.query_map([], stored_quest)?.collect()
+    }
+
+    /// Completes a Quest on `on`, paying `gold` into a Run.
+    pub fn complete_quest(
+        &mut self,
+        quest_id: i64,
+        on: NaiveDate,
+        run_id: i64,
+        gold: u32,
+        recorded_at: DateTime<Utc>,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE quests SET completed_on = ?2, completed_at = ?3 WHERE id = ?1",
+            (quest_id, on, recorded_at),
+        )?;
+        tx.execute(
+            "INSERT INTO gold_ledger (run_id, amount, recorded_at) VALUES (?1, ?2, ?3)",
+            (run_id, gold, recorded_at),
+        )?;
+        tx.commit()
     }
 
     /// Records Gold earned into a Run.

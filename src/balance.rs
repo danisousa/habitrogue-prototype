@@ -1,7 +1,7 @@
 //! Balance: every tunable number of the game, in one place.
 
-use crate::NodeKind;
 use crate::fight::{Consumable, Item, Trait};
+use crate::{NodeKind, QuestSize};
 
 /// Gold a Habit completion pays at Streak 0.
 pub const HABIT_BASE_GOLD: u32 = 10;
@@ -9,6 +9,11 @@ pub const HABIT_BASE_GOLD: u32 = 10;
 pub const STREAK_BONUS_PERCENT: u32 = 10;
 /// The Streak from which the multiplier stops growing.
 pub const STREAK_BONUS_CAP: u32 = 10;
+/// Gold a matured Quest pays by size, kept below a Habit at full Streak so Habits stay the main Gold source.
+pub const QUEST_GOLD: [(QuestSize, u32); 3] =
+    [(QuestSize::S, 5), (QuestSize::M, 10), (QuestSize::L, 16)];
+/// Gold added to a matured Quest completed by its due date.
+pub const QUEST_DUE_BONUS: u32 = 4;
 /// Gold a Freeze costs.
 pub const FREEZE_PRICE: u32 = 60;
 /// The most Freezes the player can hold through buying or rewards.
@@ -76,6 +81,11 @@ pub const NODE_WEIGHTS: [(NodeKind, u64); 4] = [
     (NodeKind::Shop, 15),
     (NodeKind::Rest, 15),
 ];
+
+/// Gold a matured Quest of `size` pays, without the due-date bonus.
+pub fn quest_gold(size: QuestSize) -> u32 {
+    QUEST_GOLD.iter().find(|(s, _)| *s == size).unwrap().1
+}
 
 /// Gold a Habit completion pays with `streak`, counting the completion itself.
 pub fn habit_gold(streak: u32) -> u32 {
