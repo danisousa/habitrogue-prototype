@@ -1,4 +1,4 @@
-//! TUI: tabs, the Habits screen with Quests, the add/edit wizard and the Play flow with fights, rewards and rests over the Game core.
+//! TUI: tabs, the Habits screen with Quests, the add/edit wizard and the Play flow with fights, rewards, rests and events over the Game core.
 
 use std::error::Error;
 use std::time::{Duration, Instant};
@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use chrono::{Datelike, NaiveDate, TimeDelta, Weekday, WeekdaySet};
 use habitrogue::fight::{Consumable, Fight, Item, Trait};
 use habitrogue::{
-    Game, Goods, HabitId, HabitRow, NodeKind, Offer, Preview, QuestId, QuestRow, QuestSize,
-    RestChoice, Reward, RunView, Schedule, balance,
+    Game, Goods, HabitId, HabitRow, NodeKind, Offer, Outcome, Preview, QuestId, QuestRow,
+    QuestSize, RestChoice, Reward, RunView, Schedule, balance,
 };
 use ratatui::{
     DefaultTerminal, Frame,
@@ -232,6 +232,19 @@ enum Play {
     },
     /// What a rest did, shown until the player heads home.
     Rested(String),
+    Event {
+        node: usize,
+        event: habitrogue::Event,
+        cursor: usize,
+        /// Why the last choice was refused.
+        notice: Option<String>,
+    },
+    /// The event played and the option taken, shown until the player heads home.
+    Evented {
+        name: &'static str,
+        label: &'static str,
+        outcome: Outcome,
+    },
     Reward {
         cursor: usize,
         /// Why the last pick was refused.
@@ -312,6 +325,10 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<(), Box<d
         }
         app.run = run;
         app.freezes = app.game.freezes()?;
+        // Freezes spent at 04:00 change which options an open event allows.
+        if let Some(Play::Event { node, event, .. }) = &mut app.play {
+            *event = app.game.event(*node)?;
+        }
         app.previews = match app.run.map.get(app.run.layer) {
             Some(layer) => (0..layer.len())
                 .map(|n| app.game.preview(n, &[]).ok())
@@ -510,7 +527,56 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
                 _ => Some(play),
             });
         }
-        Play::Rested(_) => {
+        Play::Event {
+            node,
+            event,
+            cursor,
+            notice,
+        } => {
+            let options = event.options.len();
+            return Ok(match code {
+                KeyCode::Esc => Some(Play::Choose(node)),
+                KeyCode::Up | KeyCode::Char('k') => Some(Play::Event {
+                    node,
+                    event,
+                    cursor: cursor.saturating_sub(1),
+                    notice: None,
+                }),
+                KeyCode::Down | KeyCode::Char('j') => Some(Play::Event {
+                    node,
+                    event,
+                    cursor: (cursor + 1).min(options - 1),
+                    notice: None,
+                }),
+                KeyCode::Enter => match app.game.choose_event(node, cursor) {
+                    Ok(()) => Some(Play::Evented {
+                        name: event.name,
+                        label: event.options[cursor].label,
+                        outcome: event.options[cursor].outcome,
+                    }),
+                    Err(
+                        e @ (habitrogue::Error::NoStep
+                        | habitrogue::Error::NoConsumable
+                        | habitrogue::Error::NotEnoughHp
+                        | habitrogue::Error::SlotsFull
+                        | habitrogue::Error::FreezeCap),
+                    ) => Some(Play::Event {
+                        node,
+                        event,
+                        cursor,
+                        notice: Some(e.to_string()),
+                    }),
+                    Err(e) => return Err(e.into()),
+                },
+                _ => Some(Play::Event {
+                    node,
+                    event,
+                    cursor,
+                    notice,
+                }),
+            });
+        }
+        Play::Rested(_) | Play::Evented { .. } => {
             if code == KeyCode::Enter {
                 app.tab = TODAY_TAB;
                 return Ok(None);
@@ -683,6 +749,14 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
                 cursor: 0,
             })
         }
+        KeyCode::Enter if app.run.map[app.run.layer][cursor] == NodeKind::Event => {
+            Some(Play::Event {
+                node: cursor,
+                event: app.game.event(cursor)?,
+                cursor: 0,
+                notice: None,
+            })
+        }
         _ => Some(play),
     })
 }
@@ -826,6 +900,17 @@ fn draw(f: &mut Frame, app: &App) {
             Play::Choose(cursor) => draw_choose(f, app, *cursor, body),
             Play::Rest { cursor, .. } => draw_rest(f, &app.run, *cursor, body),
             Play::Rested(text) => draw_rested(f, &app.run, text, body),
+            Play::Event {
+                event,
+                cursor,
+                notice,
+                ..
+            } => draw_event(f, event, *cursor, notice.as_deref(), body),
+            Play::Evented {
+                name,
+                label,
+                outcome,
+            } => draw_evented(f, &app.run, name, label, outcome, body),
             Play::Reward { cursor, notice } => {
                 draw_reward(f, app, *cursor, notice.as_deref(), body)
             }
@@ -850,7 +935,8 @@ fn draw(f: &mut Frame, app: &App) {
         let hint: &[(&str, &str)] = match play {
             Play::Choose(_) => &[("left/right", "choose"), ("enter", "go"), ("esc", "back")],
             Play::Rest { .. } => &[("left/right", "choose"), ("enter", "take"), ("esc", "back")],
-            Play::Rested(_) => &[("enter", "home")],
+            Play::Rested(_) | Play::Evented { .. } => &[("enter", "home")],
+            Play::Event { .. } => &[("up/down", "choose"), ("enter", "take"), ("esc", "back")],
             Play::Reward { .. } => &[("left/right", "choose"), ("enter", "take")],
             Play::Fight { .. } if !app.run.consumables.is_empty() => {
                 &[("1-9", "toggle"), ("enter", "fight"), ("esc", "back")]
@@ -1426,6 +1512,12 @@ fn draw_choose(f: &mut Frame, app: &App, cursor: usize, area: Rect) {
                 Line::from(""),
                 Line::from("Items and Consumables".green()),
             ],
+            NodeKind::Event => vec![
+                Line::from("something unexpected"),
+                Line::from(""),
+                Line::from("a choice with".dark_gray()),
+                Line::from("a known outcome".dark_gray()),
+            ],
             _ => vec![Line::from(""), Line::from("not open yet".dark_gray())],
         };
         card(f, cards[i], *kind, body, i == cursor);
@@ -1522,6 +1614,89 @@ fn draw_rested(f: &mut Frame, run: &RunView, text: &str, area: Rect) {
         .alignment(Alignment::Center),
         body,
     );
+}
+
+fn draw_event(
+    f: &mut Frame,
+    event: &habitrogue::Event,
+    cursor: usize,
+    notice: Option<&str>,
+    area: Rect,
+) {
+    let mut lines = vec![
+        Line::from(event.name.bold()),
+        Line::from(event.text.italic()),
+        Line::from(""),
+    ];
+    for (i, option) in event.options.iter().enumerate() {
+        let selected = i == cursor;
+        let label = format!("{:<22}", option.label);
+        lines.push(Line::from(vec![
+            if selected {
+                " > ".fg(ACCENT)
+            } else {
+                "   ".into()
+            },
+            if !option.available {
+                label.dark_gray()
+            } else if selected {
+                label.bold()
+            } else {
+                label.into()
+            },
+            outcome_text(&option.outcome).dark_gray(),
+        ]));
+    }
+    if let Some(notice) = notice {
+        lines.push(Line::from(""));
+        lines.push(Line::from(format!("   {notice}.").red()));
+    }
+    f.render_widget(Paragraph::new(lines), area);
+}
+
+fn draw_evented(
+    f: &mut Frame,
+    run: &RunView,
+    name: &str,
+    label: &str,
+    outcome: &Outcome,
+    area: Rect,
+) {
+    let [_, body] = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(area);
+    f.render_widget(
+        Paragraph::new(vec![
+            Line::from(name.to_string().bold()),
+            Line::from(""),
+            Line::from(format!("{label}: {}", outcome_text(outcome)).green()),
+            Line::from(format!("HP {}", hp(run)).dark_gray()),
+        ])
+        .alignment(Alignment::Center),
+        body,
+    );
+}
+
+/// An event option's outcome in a few words, such as "-6 HP, +Whetstone".
+fn outcome_text(outcome: &Outcome) -> String {
+    let mut parts = vec![];
+    if outcome.hp != 0 {
+        parts.push(format!("{:+} HP", outcome.hp));
+    }
+    if let Some(c) = outcome.spend {
+        parts.push(format!("-{}", c.name()));
+    }
+    if let Some(item) = outcome.item {
+        parts.push(format!("+{}", item.name()));
+    }
+    for c in outcome.gain {
+        parts.push(format!("+{}", c.name()));
+    }
+    if outcome.freezes > 0 {
+        parts.push(format!("+{} Freeze", outcome.freezes));
+    }
+    if parts.is_empty() {
+        return "nothing happens".to_string();
+    }
+    parts.join(", ")
 }
 
 fn draw_reward(f: &mut Frame, app: &App, cursor: usize, notice: Option<&str>, area: Rect) {

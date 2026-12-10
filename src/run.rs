@@ -4,7 +4,7 @@ use chrono::NaiveDate;
 
 use crate::balance;
 use crate::fight::{self, Consumable, Enemy, Fighter, Item};
-use crate::{Goods, NodeKind, Reward};
+use crate::{Goods, NodeKind, Outcome, Reward};
 
 /// Steps left today: one accrues per Game date from `opened_on`, banked up to [`balance::STEP_CAP`], minus those spent on `played_on` dates.
 pub fn steps(opened_on: NaiveDate, today: NaiveDate, played_on: &[NaiveDate]) -> u32 {
@@ -32,6 +32,8 @@ pub struct Played {
     pub consumables: Vec<Consumable>,
     /// Whether the Hero upgraded an Item here instead of healing, at a rest.
     pub upgraded: bool,
+    /// The outcome of the option taken, at an event.
+    pub event: Option<Outcome>,
 }
 
 /// The Hero's HP after the Nodes `played`, one per layer of the map for `seed`.
@@ -42,6 +44,10 @@ pub fn hero_hp(seed: u64, played: &[Played]) -> u32 {
         match map[layer][play.node] {
             NodeKind::Rest if !play.upgraded => {
                 hp = (hp + balance::REST_HEAL).min(balance::HERO_HP)
+            }
+            NodeKind::Event => {
+                let outcome = play.event.unwrap();
+                hp = hp.saturating_add_signed(outcome.hp).min(balance::HERO_HP)
             }
             NodeKind::Fight => {
                 hp = fight::resolve(
@@ -84,6 +90,12 @@ pub fn rewards(seed: u64, layer: usize, node: usize) -> Vec<Reward> {
         Reward::Consumable(consumable),
         Reward::Freeze,
     ]
+}
+
+/// The event of the event Node at `node` in `layer` of the map for `seed`, as its position in [`balance::EVENTS`].
+pub fn event(seed: u64, layer: usize, node: usize) -> usize {
+    let mut rng = Rng(seed ^ ((layer * 8 + node + 1) as u64).wrapping_mul(0xE703_7ED1_A0B4_28DB));
+    rng.below(balance::EVENTS.len() as u64) as usize
 }
 
 /// The enemy of the fight Node at `node` in `layer` of the map for `seed`, from [`balance::ENEMIES`].

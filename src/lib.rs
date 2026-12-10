@@ -42,6 +42,8 @@ pub enum Error {
     NoReward,
     /// A rest upgrade of an Item that is already "+", or that the Hero does not hold.
     AlreadyUpgraded,
+    /// An event option costing at least the HP the Hero has left.
+    NotEnoughHp,
     /// A Quest edit that raises its size, moves its due date later or removes it.
     QuestLocked,
     /// The SQLite store failed.
@@ -65,6 +67,7 @@ impl std::fmt::Display for Error {
             Error::NoConsumable => write!(f, "the Hero does not hold that Consumable"),
             Error::NoReward => write!(f, "there is no reward to pick"),
             Error::AlreadyUpgraded => write!(f, "this Item is already upgraded"),
+            Error::NotEnoughHp => write!(f, "the Hero has not enough HP for this"),
             Error::QuestLocked => {
                 write!(
                     f,
@@ -293,6 +296,76 @@ pub enum RestChoice {
     Heal,
     /// Upgrades the Hero's Item at this position in [`RunView::items`] to its "+" version.
     Upgrade(usize),
+}
+
+/// What an event option does to the Hero, exactly as applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Outcome {
+    /// HP gained, or lost when negative.
+    pub hp: i32,
+    /// An Item gained into a free slot.
+    pub item: Option<fight::Item>,
+    /// Consumables gained.
+    pub gain: &'static [fight::Consumable],
+    /// A Consumable the option spends, which the Hero must hold.
+    pub spend: Option<fight::Consumable>,
+    /// Freezes gained.
+    pub freezes: u32,
+}
+
+impl Outcome {
+    /// An outcome that changes nothing.
+    pub const NOTHING: Outcome = Outcome {
+        hp: 0,
+        item: None,
+        gain: &[],
+        spend: None,
+        freezes: 0,
+    };
+
+    pub(crate) const fn hp(hp: i32) -> Outcome {
+        Outcome {
+            hp,
+            ..Outcome::NOTHING
+        }
+    }
+
+    pub(crate) const fn spend(consumable: fight::Consumable) -> Outcome {
+        Outcome {
+            spend: Some(consumable),
+            ..Outcome::NOTHING
+        }
+    }
+
+    pub(crate) const fn item(self, item: fight::Item) -> Outcome {
+        Outcome {
+            item: Some(item),
+            ..self
+        }
+    }
+
+    pub(crate) const fn gain(self, gain: &'static [fight::Consumable]) -> Outcome {
+        Outcome { gain, ..self }
+    }
+
+    pub(crate) const fn freezes(self, freezes: u32) -> Outcome {
+        Outcome { freezes, ..self }
+    }
+}
+
+/// An event Node: short text and the options the Hero picks one of.
+pub struct Event {
+    pub name: &'static str,
+    pub text: &'static str,
+    pub options: Vec<EventOption>,
+}
+
+/// One option of an event, with the exact outcome of choosing it now.
+pub struct EventOption {
+    pub label: &'static str,
+    pub outcome: Outcome,
+    /// Whether the Hero can choose it now.
+    pub available: bool,
 }
 
 /// One line of a shop's stock.
@@ -563,14 +636,66 @@ impl Game {
         })
     }
 
-    /// Plays the `node`th Node of the next layer, spending a Step; fails with [`Error::RunClosed`], [`Error::NoStep`] or [`Error::NotPlayable`], which a rest also gets.
+    /// Plays the `node`th Node of the next layer, spending a Step; fails with [`Error::RunClosed`], [`Error::NoStep`] or [`Error::NotPlayable`], which a rest or an event also gets.
     pub fn choose_node(&mut self, node: usize) -> Result<()> {
         let run = self.open_run()?;
         let layer = self.state(&run)?.played.len();
-        if run::map(run.seed)[layer][node] == NodeKind::Rest {
+        if matches!(
+            run::map(run.seed)[layer][node],
+            NodeKind::Rest | NodeKind::Event
+        ) {
             return Err(Error::NotPlayable);
         }
-        self.play(&run, node, &[], None)
+        self.play(&run, node, &[], None, None)
+    }
+
+    /// The event at the `node`th Node of the next layer with the exact outcome of each option now; fails with [`Error::NotPlayable`] if it is not an event.
+    pub fn event(&mut self, node: usize) -> Result<Event> {
+        let run = self.open_run()?;
+        self.event_in(&run, node)
+    }
+
+    /// The event at the `node`th Node of the next layer of `run`, the Run the caller validates against.
+    fn event_in(&self, run: &store::StoredRun, node: usize) -> Result<Event> {
+        let state = self.state(run)?;
+        let layer = state.played.len();
+        if run::map(run.seed)[layer][node] != NodeKind::Event {
+            return Err(Error::NotPlayable);
+        }
+        let (name, text, options) = balance::EVENTS[run::event(run.seed, layer, node)];
+        let freezes = self.store.freezes()?;
+        Ok(Event {
+            name,
+            text,
+            options: options
+                .iter()
+                .map(|(label, outcome)| EventOption {
+                    label,
+                    outcome: Outcome {
+                        hp: outcome.hp.min((balance::HERO_HP - state.hp) as i32),
+                        ..*outcome
+                    },
+                    available: refusal(&state, freezes, outcome).is_none(),
+                })
+                .collect(),
+        })
+    }
+
+    /// Takes the `option`th option of the event at the `node`th Node of the next layer, spending a Step; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is not an event, or with [`Error::NoConsumable`], [`Error::NotEnoughHp`], [`Error::SlotsFull`] or [`Error::FreezeCap`] when the option is unavailable.
+    pub fn choose_event(&mut self, node: usize, option: usize) -> Result<()> {
+        let run = self.open_run()?;
+        let event = self.event_in(&run, node)?;
+        let freezes = self.store.freezes()?;
+        if let Some(e) = refusal(&self.state(&run)?, freezes, &event.options[option].outcome) {
+            return Err(e);
+        }
+        self.play(
+            &run,
+            node,
+            &[],
+            None,
+            Some((option, event.options[option].outcome.freezes)),
+        )
     }
 
     /// Rests at the `node`th Node of the next layer, spending a Step; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is not a rest, or with [`Error::AlreadyUpgraded`].
@@ -589,7 +714,7 @@ impl Game {
                 Some(at)
             }
         };
-        self.play(&run, node, &[], upgrade)
+        self.play(&run, node, &[], upgrade, None)
     }
 
     /// Commits the fight at the `node`th Node of the next layer, spending a Step and the `consumables`; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is not a fight, or with [`Error::NoConsumable`].
@@ -612,7 +737,7 @@ impl Game {
         {
             return Err(Error::NoConsumable);
         }
-        self.play(&run, node, consumables, None)
+        self.play(&run, node, consumables, None, None)
     }
 
     /// Records a play in `run`, the Run the caller validated against.
@@ -622,6 +747,7 @@ impl Game {
         node: usize,
         consumables: &[fight::Consumable],
         upgrade: Option<usize>,
+        event: Option<(usize, u32)>,
     ) -> Result<()> {
         let today = self.today()?;
         let plays = self.store.plays(run.id)?;
@@ -631,9 +757,6 @@ impl Game {
         }
         if steps_left(run, &plays, today) == 0 {
             return Err(Error::NoStep);
-        }
-        if run::map(run.seed)[plays.len()][node] == NodeKind::Event {
-            return Err(Error::NotPlayable);
         }
         let recorded_at = self.clock.now().to_utc();
         let keys: Vec<&str> = consumables
@@ -646,6 +769,7 @@ impl Game {
             node,
             &keys,
             upgrade,
+            event,
             today,
             recorded_at,
         )?)
@@ -798,7 +922,17 @@ impl Game {
             .map(|(layer, offer, key)| (layer, offer, Goods::from_key(&key)))
             .collect();
         let rewards = self.store.rewards(run.id)?;
-        // Goods gained in layer order, bought or picked as a reward, so Item positions never shift.
+        let plays = self.store.plays(run.id)?;
+        let events: Vec<(usize, Outcome)> = self
+            .store
+            .event_choices(run.id)?
+            .into_iter()
+            .map(|(layer, option)| {
+                let event = run::event(run.seed, layer, plays[layer].0);
+                (layer, balance::EVENTS[event].2[option].1)
+            })
+            .collect();
+        // Goods gained in layer order, bought, picked as a reward or found at an event, so Item positions never shift.
         let mut gained: Vec<(usize, Goods)> = purchases
             .iter()
             .map(|(layer, _, goods)| (*layer, *goods))
@@ -808,6 +942,14 @@ impl Game {
                     .filter(|(_, key)| key != Reward::Freeze.key())
                     .map(|(layer, key)| (*layer, Goods::from_key(key))),
             )
+            .chain(events.iter().flat_map(|(layer, outcome)| {
+                outcome
+                    .item
+                    .map(Goods::Item)
+                    .into_iter()
+                    .chain(outcome.gain.iter().map(|c| Goods::Consumable(*c)))
+                    .map(move |goods| (*layer, goods))
+            }))
             .collect();
         gained.sort_by_key(|(layer, _)| *layer);
         let spent: Vec<(usize, fight::Consumable)> = self
@@ -834,9 +976,7 @@ impl Game {
             }
             items
         };
-        let played: Vec<run::Played> = self
-            .store
-            .plays(run.id)?
+        let played: Vec<run::Played> = plays
             .into_iter()
             .enumerate()
             .map(|(layer, (node, _))| run::Played {
@@ -848,6 +988,10 @@ impl Game {
                     .map(|(_, c)| *c)
                     .collect(),
                 upgraded: upgrades.iter().any(|(at, _)| *at == layer),
+                event: events
+                    .iter()
+                    .find(|(at, _)| *at == layer)
+                    .map(|(_, outcome)| *outcome),
             })
             .collect();
         let consumables = balance::CONSUMABLES
@@ -857,7 +1001,11 @@ impl Game {
                     .iter()
                     .filter(|(_, g)| *g == Goods::Consumable(*c))
                     .count();
-                let used = spent.iter().filter(|(_, s)| s == c).count();
+                let used = spent.iter().filter(|(_, s)| s == c).count()
+                    + events
+                        .iter()
+                        .filter(|(_, outcome)| outcome.spend == Some(*c))
+                        .count();
                 (*c, (bought - used) as u32)
             })
             .filter(|(_, held)| *held > 0)
@@ -951,6 +1099,24 @@ fn offered(run: &store::StoredRun, state: &RunState) -> Result<(usize, Vec<Rewar
         return Err(Error::NoReward);
     }
     Ok((layer, run::rewards(run.seed, layer, node)))
+}
+
+/// Why the Hero in `state`, with `freezes` held, cannot take an event option with `outcome`, if it cannot.
+fn refusal(state: &RunState, freezes: u32, outcome: &Outcome) -> Option<Error> {
+    let held = |c| state.consumables.iter().any(|(h, _)| *h == c);
+    if outcome.spend.is_some_and(|c| !held(c)) {
+        return Some(Error::NoConsumable);
+    }
+    if outcome.hp < 0 && state.hp <= outcome.hp.unsigned_abs() {
+        return Some(Error::NotEnoughHp);
+    }
+    if outcome.item.is_some() && state.items.len() >= balance::ITEM_SLOTS {
+        return Some(Error::SlotsFull);
+    }
+    if outcome.freezes > 0 && freezes + outcome.freezes > balance::FREEZE_CAP {
+        return Some(Error::FreezeCap);
+    }
+    None
 }
 
 fn steps_left(run: &store::StoredRun, plays: &[(usize, NaiveDate)], today: NaiveDate) -> u32 {
