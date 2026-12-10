@@ -1,7 +1,7 @@
 mod support;
 
 use habitrogue::balance::REST_HEAL;
-use habitrogue::{Error, Game, NodeKind, Schedule};
+use habitrogue::{Error, Game, NodeKind, RestChoice, Schedule};
 use support::{FakeClock, date, open_with_seed};
 
 /// A Game installed on a Monday whose first layer offers a fight.
@@ -89,14 +89,13 @@ fn walk_to_a_losing_fight() -> (Game, FakeClock, usize) {
             {
                 return (game, clock, losing);
             }
-            let Some(safe) = nodes
-                .iter()
-                .position(|n| *n == NodeKind::Rest)
-                .or_else(|| previews.iter().position(|p| p.is_some()))
-            else {
+            if let Some(rest) = nodes.iter().position(|n| *n == NodeKind::Rest) {
+                game.choose_rest(rest, RestChoice::Heal).unwrap();
+            } else if let Some(fight) = previews.iter().position(|p| p.is_some()) {
+                game.choose_node(fight).unwrap();
+            } else {
                 break;
-            };
-            game.choose_node(safe).unwrap();
+            }
         }
     }
     unreachable!()
@@ -139,7 +138,7 @@ fn resting_after_a_fight_heals_the_lost_hp_up_to_the_rest_heal() {
         let hurt = game.run().unwrap().hero;
         clock.set("2025-03-04T10:00:00+01:00");
 
-        game.choose_node(rest).unwrap();
+        game.choose_rest(rest, RestChoice::Heal).unwrap();
 
         let healed = game.run().unwrap().hero.hp;
         assert!(hurt.hp < hurt.max_hp);

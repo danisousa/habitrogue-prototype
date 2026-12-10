@@ -18,7 +18,7 @@ pub enum Error {
     OutsideWindow,
     /// A Freeze purchase with less Gold in the open Run than its price.
     NotEnoughGold,
-    /// A Freeze purchase while already holding the cap.
+    /// A Freeze purchase or reward while already holding the cap.
     FreezeCap,
     /// A repair for a Habit whose Streak is not broken or whose misses are more than 7 days old.
     NotRepairable,
@@ -34,10 +34,14 @@ pub enum Error {
     NotAtShop,
     /// A purchase of an offer already bought.
     SoldOut,
-    /// An Item purchase while every Item slot is taken.
+    /// An Item purchase or reward while every Item slot is taken.
     SlotsFull,
     /// A fight committed with a Consumable the Hero does not hold.
     NoConsumable,
+    /// A reward command while the Hero is not standing at a fight it won, or after its reward was picked.
+    NoReward,
+    /// A rest upgrade of an Item that is already "+".
+    AlreadyUpgraded,
     /// The SQLite store failed.
     Store(rusqlite::Error),
 }
@@ -57,6 +61,8 @@ impl std::fmt::Display for Error {
             Error::SoldOut => write!(f, "this offer is sold out"),
             Error::SlotsFull => write!(f, "every Item slot is taken"),
             Error::NoConsumable => write!(f, "the Hero does not hold that Consumable"),
+            Error::NoReward => write!(f, "there is no reward to pick"),
+            Error::AlreadyUpgraded => write!(f, "this Item is already upgraded"),
             Error::Store(e) => e.fmt(f),
         }
     }
@@ -194,6 +200,7 @@ impl Goods {
             Goods::Item(fight::Item::Buckler) => "item:buckler",
             Goods::Item(fight::Item::SwiftBoots) => "item:swift_boots",
             Goods::Item(fight::Item::ThickGloves) => "item:thick_gloves",
+            Goods::Item(_) => unreachable!("only base Items are gained"),
             Goods::Consumable(fight::Consumable::Whetstone) => "consumable:whetstone",
             Goods::Consumable(fight::Consumable::HealingDraught) => "consumable:healing_draught",
             Goods::Consumable(fight::Consumable::AcidFlask) => "consumable:acid_flask",
@@ -212,6 +219,33 @@ impl Goods {
             .find(|g| g.key() == key)
             .unwrap_or_else(|| unreachable!("unknown goods {key}"))
     }
+}
+
+/// One of the 3 cards a won fight offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reward {
+    Item(fight::Item),
+    Consumable(fight::Consumable),
+    Freeze,
+}
+
+impl Reward {
+    fn key(self) -> &'static str {
+        match self {
+            Reward::Item(item) => Goods::Item(item).key(),
+            Reward::Consumable(c) => Goods::Consumable(c).key(),
+            Reward::Freeze => "freeze",
+        }
+    }
+}
+
+/// What the Hero does at a rest Node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestChoice {
+    /// Heals [`balance::REST_HEAL`], up to the Hero's maximum.
+    Heal,
+    /// Upgrades the Hero's Item at this position in [`RunView::items`] to its "+" version.
+    Upgrade(usize),
 }
 
 /// One line of a shop's stock.
@@ -242,7 +276,7 @@ pub struct RunView {
     /// Layers passed, which is the index of the next layer to choose from.
     pub layer: usize,
     pub hero: Hero,
-    /// The Items the Hero carries, in purchase order.
+    /// The Items the Hero carries, in the order gained.
     pub items: Vec<fight::Item>,
     /// The Consumables the Hero holds with how many of each.
     pub consumables: Vec<(fight::Consumable, u32)>,
@@ -401,9 +435,33 @@ impl Game {
         })
     }
 
-    /// Plays the `node`th Node of the next layer, spending a Step; fails with [`Error::RunClosed`], [`Error::NoStep`] or [`Error::NotPlayable`].
+    /// Plays the `node`th Node of the next layer, spending a Step; fails with [`Error::RunClosed`], [`Error::NoStep`] or [`Error::NotPlayable`], which a rest also gets.
     pub fn choose_node(&mut self, node: usize) -> Result<()> {
-        self.play(node, &[])
+        let run = self.open_run()?;
+        let layer = self.state(&run)?.played.len();
+        if run::map(run.seed)[layer][node] == NodeKind::Rest {
+            return Err(Error::NotPlayable);
+        }
+        self.play(node, &[], None)
+    }
+
+    /// Rests at the `node`th Node of the next layer, spending a Step; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is not a rest, or with [`Error::AlreadyUpgraded`].
+    pub fn choose_rest(&mut self, node: usize, choice: RestChoice) -> Result<()> {
+        let run = self.open_run()?;
+        let state = self.state(&run)?;
+        if run::map(run.seed)[state.played.len()][node] != NodeKind::Rest {
+            return Err(Error::NotPlayable);
+        }
+        let upgrade = match choice {
+            RestChoice::Heal => None,
+            RestChoice::Upgrade(at) => {
+                if state.items[at].upgraded().is_none() {
+                    return Err(Error::AlreadyUpgraded);
+                }
+                Some(at)
+            }
+        };
+        self.play(node, &[], upgrade)
     }
 
     /// Commits the fight at the `node`th Node of the next layer, spending a Step and the `consumables`; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is not a fight, or with [`Error::NoConsumable`].
@@ -426,10 +484,15 @@ impl Game {
         {
             return Err(Error::NoConsumable);
         }
-        self.play(node, consumables)
+        self.play(node, consumables, None)
     }
 
-    fn play(&mut self, node: usize, consumables: &[fight::Consumable]) -> Result<()> {
+    fn play(
+        &mut self,
+        node: usize,
+        consumables: &[fight::Consumable],
+        upgrade: Option<usize>,
+    ) -> Result<()> {
         let run = self.open_run()?;
         let today = self.today()?;
         let plays = self.store.plays(run.id)?;
@@ -447,9 +510,15 @@ impl Game {
             .iter()
             .map(|c| Goods::Consumable(*c).key())
             .collect();
-        Ok(self
-            .store
-            .insert_play(run.id, plays.len(), node, &keys, today, recorded_at)?)
+        Ok(self.store.insert_play(
+            run.id,
+            plays.len(),
+            node,
+            &keys,
+            upgrade,
+            today,
+            recorded_at,
+        )?)
     }
 
     /// The Preview of the `node`th Node of the next layer with the `consumables` toggled on; fails with [`Error::NotPlayable`] if it is not a fight.
@@ -485,6 +554,41 @@ impl Game {
                 sold: state.bought.contains(&(layer, at)),
             })
             .collect())
+    }
+
+    /// The 3 rewards of the fight the Hero just won, open until one is picked or the next Node is chosen; fails with [`Error::NoReward`].
+    pub fn rewards(&mut self) -> Result<Vec<Reward>> {
+        let run = self.open_run()?;
+        let state = self.state(&run)?;
+        let Some(layer) = state.played.len().checked_sub(1) else {
+            return Err(Error::NoReward);
+        };
+        let node = state.played[layer].node;
+        if run::map(run.seed)[layer][node] != NodeKind::Fight || state.hp == 0 {
+            return Err(Error::NoReward);
+        }
+        if state.rewarded.contains(&layer) {
+            return Err(Error::NoReward);
+        }
+        Ok(run::rewards(run.seed, layer, node))
+    }
+
+    /// Takes the `reward`th reward of the fight the Hero just won; fails with [`Error::NoReward`], [`Error::SlotsFull`] or [`Error::FreezeCap`].
+    pub fn pick_reward(&mut self, reward: usize) -> Result<()> {
+        let reward = self.rewards()?[reward];
+        let run = self.open_run()?;
+        let state = self.state(&run)?;
+        if matches!(reward, Reward::Item(_)) && state.items.len() >= balance::ITEM_SLOTS {
+            return Err(Error::SlotsFull);
+        }
+        if reward == Reward::Freeze && self.store.freezes()? >= balance::FREEZE_CAP {
+            return Err(Error::FreezeCap);
+        }
+        let layer = state.played.len() - 1;
+        let recorded_at = self.clock.now().to_utc();
+        Ok(self
+            .store
+            .insert_reward(run.id, layer, reward.key(), recorded_at)?)
     }
 
     /// Buys the `offer`th offer of the shop the Hero stands at with the open Run's Gold; fails with [`Error::NotAtShop`], [`Error::SoldOut`], [`Error::SlotsFull`] or [`Error::NotEnoughGold`].
@@ -573,6 +677,19 @@ impl Game {
             .into_iter()
             .map(|(layer, offer, key)| (layer, offer, Goods::from_key(&key)))
             .collect();
+        let rewards = self.store.rewards(run.id)?;
+        // Goods gained in layer order, bought or picked as a reward, so Item positions never shift.
+        let mut gained: Vec<(usize, Goods)> = purchases
+            .iter()
+            .map(|(layer, _, goods)| (*layer, *goods))
+            .chain(
+                rewards
+                    .iter()
+                    .filter(|(_, key)| key != Reward::Freeze.key())
+                    .map(|(layer, key)| (*layer, Goods::from_key(key))),
+            )
+            .collect();
+        gained.sort_by_key(|(layer, _)| *layer);
         let spent: Vec<(usize, fight::Consumable)> = self
             .store
             .spent_consumables(run.id)?
@@ -582,15 +699,20 @@ impl Game {
                 Goods::Item(_) => unreachable!("an Item spent in a fight"),
             })
             .collect();
-        // Items bought at a shop help from the next layer on.
+        let upgrades = self.store.upgrades(run.id)?;
+        // Items gained or upgraded at a Node help from the next layer on.
         let items_before = |layer: usize| -> Vec<fight::Item> {
-            purchases
+            let mut items: Vec<fight::Item> = gained
                 .iter()
-                .filter_map(|(at, _, goods)| match goods {
+                .filter_map(|(at, goods)| match goods {
                     Goods::Item(item) if *at < layer => Some(*item),
                     _ => None,
                 })
-                .collect()
+                .collect();
+            for (_, item) in upgrades.iter().filter(|(at, _)| *at < layer) {
+                items[*item] = items[*item].upgraded().unwrap();
+            }
+            items
         };
         let played: Vec<run::Played> = self
             .store
@@ -605,14 +727,15 @@ impl Game {
                     .filter(|(at, _)| *at == layer)
                     .map(|(_, c)| *c)
                     .collect(),
+                upgraded: upgrades.iter().any(|(at, _)| *at == layer),
             })
             .collect();
         let consumables = balance::CONSUMABLES
             .iter()
             .map(|(c, _)| {
-                let bought = purchases
+                let bought = gained
                     .iter()
-                    .filter(|(_, _, g)| *g == Goods::Consumable(*c))
+                    .filter(|(_, g)| *g == Goods::Consumable(*c))
                     .count();
                 let used = spent.iter().filter(|(_, s)| s == c).count();
                 (*c, (bought - used) as u32)
@@ -624,6 +747,7 @@ impl Game {
             items: items_before(usize::MAX),
             consumables,
             bought: purchases.iter().map(|(l, o, _)| (*l, *o)).collect(),
+            rewarded: rewards.iter().map(|(l, _)| *l).collect(),
             played,
         })
     }
@@ -690,6 +814,8 @@ struct RunState {
     consumables: Vec<(fight::Consumable, u32)>,
     /// Shop offers bought, as `(layer, offer)`.
     bought: Vec<(usize, usize)>,
+    /// Layers whose fight reward was picked.
+    rewarded: Vec<usize>,
 }
 
 fn steps_left(run: &store::StoredRun, plays: &[(usize, NaiveDate)], today: NaiveDate) -> u32 {

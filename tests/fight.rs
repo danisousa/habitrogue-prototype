@@ -1,5 +1,6 @@
 use habitrogue::balance::{
-    BUCKLER_DEF, HEALING_DRAUGHT_HP, HERO_HP, IRON_SWORD_ATK, THORNS_DAMAGE, WHETSTONE_ATK,
+    BUCKLER_DEF, BUCKLER_PLUS_DEF, HEALING_DRAUGHT_HP, HERO_HP, IRON_SWORD_ATK,
+    IRON_SWORD_PLUS_ATK, SWIFT_BOOTS_PLUS_ATK, THICK_GLOVES_PLUS_DEF, THORNS_DAMAGE, WHETSTONE_ATK,
 };
 use habitrogue::fight::{Consumable, Enemy, Fighter, Item, Trait, resolve};
 
@@ -208,4 +209,54 @@ fn a_healing_draught_heals_before_the_fight_up_to_max_hp() {
 
     assert_eq!(hurt.hero_hp, (10 + HEALING_DRAUGHT_HP).min(HERO_HP));
     assert_eq!(full.hero_hp, HERO_HP);
+}
+
+#[test]
+fn an_iron_sword_plus_adds_more_atk() {
+    let fight = resolve(
+        &hero(30, 5, 0),
+        &enemy(50, 3, 1, &[]),
+        &[Item::IronSwordPlus],
+        &[],
+    );
+
+    assert_eq!(fight.hits[0].damage, 5 + IRON_SWORD_PLUS_ATK - 1);
+}
+
+#[test]
+fn a_buckler_plus_adds_more_def() {
+    let fight = resolve(
+        &hero(30, 5, 0),
+        &enemy(50, 6, 0, &[]),
+        &[Item::BucklerPlus],
+        &[],
+    );
+
+    assert_eq!(fight.hits[1].damage, 6 - BUCKLER_PLUS_DEF);
+}
+
+#[test]
+fn swift_boots_plus_strike_a_fast_enemy_first_with_more_atk() {
+    let fight = resolve(
+        &hero(30, 5, 0),
+        &enemy(50, 3, 1, &[Trait::Fast]),
+        &[Item::SwiftBootsPlus],
+        &[],
+    );
+
+    assert!(fight.hits[0].by_hero);
+    assert_eq!(fight.hits[0].damage, 5 + SWIFT_BOOTS_PLUS_ATK - 1);
+}
+
+#[test]
+fn thick_gloves_plus_turn_thorns_away_with_more_def() {
+    let fight = resolve(
+        &hero(30, 5, 0),
+        &enemy(50, 6, 1, &[Trait::Thorns]),
+        &[Item::ThickGlovesPlus],
+        &[],
+    );
+
+    assert!(fight.hits.iter().all(|h| h.thorns == 0));
+    assert_eq!(fight.hits[1].damage, 6 - THICK_GLOVES_PLUS_DEF);
 }

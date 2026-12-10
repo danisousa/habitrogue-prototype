@@ -1,12 +1,13 @@
-//! TUI: tabs, the Habits screen, the add/edit wizard and the Play flow with fights over the Game core.
+//! TUI: tabs, the Habits screen, the add/edit wizard and the Play flow with fights, rewards and rests over the Game core.
 
 use std::error::Error;
 use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Weekday, WeekdaySet};
-use habitrogue::fight::{Consumable, Fight, Trait};
+use habitrogue::fight::{Consumable, Fight, Item, Trait};
 use habitrogue::{
-    Game, Goods, HabitId, HabitRow, NodeKind, Offer, Preview, RunView, Schedule, balance,
+    Game, Goods, HabitId, HabitRow, NodeKind, Offer, Preview, RestChoice, Reward, RunView,
+    Schedule, balance,
 };
 use ratatui::{
     DefaultTerminal, Frame,
@@ -15,7 +16,7 @@ use ratatui::{
     style::{Color, Style, Stylize},
     symbols::border,
     text::{Line, Span},
-    widgets::{Block, Clear, Paragraph},
+    widgets::{Block, Clear, Paragraph, Wrap},
 };
 
 const TABS: [&str; 5] = ["Today", "Habits", "Run", "Pet", "Unlocks"];
@@ -166,7 +167,15 @@ impl Wizard {
 enum Play {
     Choose(usize),
     Rest {
-        healed: u32,
+        node: usize,
+        cursor: usize,
+    },
+    /// What a rest did, shown until the player heads home.
+    Rested(String),
+    Reward {
+        cursor: usize,
+        /// Why the last pick was refused.
+        notice: Option<String>,
     },
     Fight {
         node: usize,
@@ -201,6 +210,8 @@ struct App {
     previews: Vec<Option<Preview>>,
     /// The stock of the shop the Hero stands at, if any.
     shop: Option<Vec<Offer>>,
+    /// The rewards of the fight the Hero just won, while none is picked.
+    rewards: Option<Vec<Reward>>,
 }
 
 /// Runs the TUI until the player quits; fails on a terminal or Game error.
@@ -219,6 +230,7 @@ pub fn run(mut game: Game) -> Result<(), Box<dyn Error>> {
         play: None,
         previews: vec![],
         shop: None,
+        rewards: None,
     };
     let mut terminal = ratatui::init();
     let result = event_loop(&mut terminal, &mut app);
@@ -238,6 +250,7 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<(), Box<d
             None => vec![],
         };
         app.shop = app.game.shop().ok();
+        app.rewards = app.game.rewards().ok();
         app.cursor = app.cursor.min(app.habits.len().saturating_sub(1));
         terminal.draw(|f| draw(f, app))?;
         let tick = if matches!(app.play, Some(Play::Animate { .. })) {
@@ -285,6 +298,12 @@ fn handle_key(app: &mut App, code: KeyCode) -> Result<bool, Box<dyn Error>> {
         KeyCode::Char(c @ '1'..='5') => app.tab = c as usize - '1' as usize,
         KeyCode::Char('p') if [TODAY_TAB, RUN_TAB].contains(&app.tab) && can_play(&app.run) => {
             app.play = Some(Play::Choose(0))
+        }
+        KeyCode::Char('r') if [TODAY_TAB, RUN_TAB].contains(&app.tab) && app.rewards.is_some() => {
+            app.play = Some(Play::Reward {
+                cursor: 0,
+                notice: None,
+            })
         }
         KeyCode::Char('s') if [TODAY_TAB, RUN_TAB].contains(&app.tab) && app.shop.is_some() => {
             app.play = Some(Play::Shop {
@@ -346,12 +365,75 @@ fn shown_hits(fight: &Fight, started: Instant) -> usize {
 fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Box<dyn Error>> {
     let cursor = match play {
         Play::Choose(cursor) => cursor,
-        Play::Rest { .. } => {
+        Play::Rest { node, cursor } => {
+            let choices = rest_choices(&app.run);
+            return Ok(match code {
+                KeyCode::Esc => Some(Play::Choose(node)),
+                KeyCode::Left | KeyCode::Char('h') => Some(Play::Rest {
+                    node,
+                    cursor: cursor.saturating_sub(1),
+                }),
+                KeyCode::Right | KeyCode::Char('l') => Some(Play::Rest {
+                    node,
+                    cursor: (cursor + 1).min(choices.len() - 1),
+                }),
+                KeyCode::Enter => {
+                    let choice = choices[cursor];
+                    match app.game.choose_rest(node, choice) {
+                        Err(habitrogue::Error::NoStep) => return Ok(Some(play)),
+                        result => result?,
+                    }
+                    Some(Play::Rested(match choice {
+                        RestChoice::Heal => format!(
+                            "You rest. +{} HP",
+                            app.game.run()?.hero.hp - app.run.hero.hp
+                        ),
+                        RestChoice::Upgrade(at) => {
+                            let item = app.run.items[at];
+                            format!(
+                                "Your {} is now {}",
+                                item.name(),
+                                item.upgraded().unwrap().name()
+                            )
+                        }
+                    }))
+                }
+                _ => Some(play),
+            });
+        }
+        Play::Rested(_) => {
             if code == KeyCode::Enter {
                 app.tab = TODAY_TAB;
                 return Ok(None);
             }
             return Ok(Some(play));
+        }
+        Play::Reward { cursor, notice } => {
+            let rewards = app.rewards.as_ref().map_or(0, |r| r.len());
+            return Ok(match code {
+                KeyCode::Left | KeyCode::Char('h') => Some(Play::Reward {
+                    cursor: cursor.saturating_sub(1),
+                    notice: None,
+                }),
+                KeyCode::Right | KeyCode::Char('l') => Some(Play::Reward {
+                    cursor: (cursor + 1).min(rewards.saturating_sub(1)),
+                    notice: None,
+                }),
+                KeyCode::Enter => match app.game.pick_reward(cursor) {
+                    Ok(()) => {
+                        app.tab = TODAY_TAB;
+                        None
+                    }
+                    Err(e @ (habitrogue::Error::SlotsFull | habitrogue::Error::FreezeCap)) => {
+                        Some(Play::Reward {
+                            cursor,
+                            notice: Some(e.to_string()),
+                        })
+                    }
+                    Err(e) => return Err(e.into()),
+                },
+                _ => Some(Play::Reward { cursor, notice }),
+            });
         }
         Play::Fight {
             node,
@@ -444,6 +526,12 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
                 }));
             }
             if code == KeyCode::Enter {
+                if app.game.rewards().is_ok() {
+                    return Ok(Some(Play::Reward {
+                        cursor: 0,
+                        notice: None,
+                    }));
+                }
                 app.tab = TODAY_TAB;
                 return Ok(None);
             }
@@ -476,15 +564,25 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
                 Err(e) => return Err(e.into()),
             }
         }
-        KeyCode::Enter => match app.game.choose_node(cursor) {
-            Ok(()) => Some(Play::Rest {
-                healed: app.game.run()?.hero.hp - app.run.hero.hp,
-            }),
-            Err(habitrogue::Error::NotPlayable | habitrogue::Error::NoStep) => Some(play),
-            Err(e) => return Err(e.into()),
-        },
+        KeyCode::Enter if app.run.map[app.run.layer][cursor] == NodeKind::Rest => {
+            Some(Play::Rest {
+                node: cursor,
+                cursor: 0,
+            })
+        }
         _ => Some(play),
     })
+}
+
+/// What the Hero can do at a rest: heal, or upgrade each Item not yet "+".
+fn rest_choices(run: &RunView) -> Vec<RestChoice> {
+    let mut choices = vec![RestChoice::Heal];
+    for (at, item) in run.items.iter().enumerate() {
+        if item.upgraded().is_some() {
+            choices.push(RestChoice::Upgrade(at));
+        }
+    }
+    choices
 }
 
 fn wizard_key(
@@ -567,7 +665,11 @@ fn draw(f: &mut Frame, app: &App) {
         draw_progress(f, &app.run, tabs);
         match play {
             Play::Choose(cursor) => draw_choose(f, app, *cursor, body),
-            Play::Rest { healed } => draw_rest(f, &app.run, *healed, body),
+            Play::Rest { cursor, .. } => draw_rest(f, &app.run, *cursor, body),
+            Play::Rested(text) => draw_rested(f, &app.run, text, body),
+            Play::Reward { cursor, notice } => {
+                draw_reward(f, app, *cursor, notice.as_deref(), body)
+            }
             Play::Fight {
                 preview, toggled, ..
             } => draw_fight(f, &app.run, preview, app.run.hero.hp, None, toggled, body),
@@ -588,7 +690,9 @@ fn draw(f: &mut Frame, app: &App) {
         }
         let hint: &[(&str, &str)] = match play {
             Play::Choose(_) => &[("left/right", "choose"), ("enter", "go"), ("esc", "back")],
-            Play::Rest { .. } => &[("enter", "home")],
+            Play::Rest { .. } => &[("left/right", "choose"), ("enter", "take"), ("esc", "back")],
+            Play::Rested(_) => &[("enter", "home")],
+            Play::Reward { .. } => &[("left/right", "choose"), ("enter", "take")],
             Play::Fight { .. } if !app.run.consumables.is_empty() => {
                 &[("1-9", "toggle"), ("enter", "fight"), ("esc", "back")]
             }
@@ -599,6 +703,7 @@ fn draw(f: &mut Frame, app: &App) {
             } if shown_hits(&preview.fight, *started) < preview.fight.hits.len() => {
                 &[("space", "skip")]
             }
+            Play::Animate { preview, .. } if preview.fight.won => &[("enter", "reward")],
             Play::Animate { .. } => &[("enter", "home")],
         };
         draw_hint(f, hint, keys);
@@ -639,6 +744,15 @@ fn draw(f: &mut Frame, app: &App) {
             ("f", "buy freeze"),
             ("r", "repair"),
         ],
+        (None, TODAY_TAB | RUN_TAB) if app.rewards.is_some() && can_play(&app.run) => &[
+            ("tab", "sections"),
+            ("r", "reward"),
+            ("p", "play"),
+            ("q", "quit"),
+        ],
+        (None, TODAY_TAB | RUN_TAB) if app.rewards.is_some() => {
+            &[("tab", "sections"), ("r", "reward"), ("q", "quit")]
+        }
         (None, TODAY_TAB | RUN_TAB) if app.shop.is_some() && can_play(&app.run) => &[
             ("tab", "sections"),
             ("s", "shop"),
@@ -989,7 +1103,16 @@ fn draw_run(f: &mut Frame, run: &RunView, area: Rect) {
 }
 
 fn card(f: &mut Frame, area: Rect, kind: NodeKind, body: Vec<Line<'static>>, selected: bool) {
-    let (name, color) = node_info(kind);
+    titled_card(f, area, node_info(kind), body, selected);
+}
+
+fn titled_card(
+    f: &mut Frame,
+    area: Rect,
+    (name, color): (&'static str, Color),
+    body: Vec<Line<'static>>,
+    selected: bool,
+) {
     let border = if selected {
         Style::new().fg(ACCENT).bold()
     } else {
@@ -998,11 +1121,14 @@ fn card(f: &mut Frame, area: Rect, kind: NodeKind, body: Vec<Line<'static>>, sel
     let mut lines = vec![Line::from(name.fg(color).bold()), Line::from("")];
     lines.extend(body);
     f.render_widget(
-        Paragraph::new(lines).alignment(Alignment::Center).block(
-            Block::bordered()
-                .border_set(ASCII_BORDER)
-                .border_style(border),
-        ),
+        Paragraph::new(lines)
+            .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true })
+            .block(
+                Block::bordered()
+                    .border_set(ASCII_BORDER)
+                    .border_style(border),
+            ),
         area,
     );
 }
@@ -1030,6 +1156,7 @@ fn draw_choose(f: &mut Frame, app: &App, cursor: usize, area: Rect) {
                 Line::from("catch your breath"),
                 Line::from(""),
                 Line::from(format!("heal up to {} HP", balance::REST_HEAL).green()),
+                Line::from("or upgrade an Item".dark_gray()),
             ],
             NodeKind::Fight => match &app.previews[i] {
                 Some(p) => vec![
@@ -1065,18 +1192,131 @@ fn draw_choose(f: &mut Frame, app: &App, cursor: usize, area: Rect) {
     }
 }
 
-fn draw_rest(f: &mut Frame, run: &RunView, healed: u32, area: Rect) {
+/// A row of cards under `title`, each with its heading and body, the `cursor`th one selected.
+fn draw_cards(
+    f: &mut Frame,
+    title: &'static str,
+    cards: Vec<((&'static str, Color), Vec<Line<'static>>)>,
+    cursor: usize,
+    notice: Option<&str>,
+    area: Rect,
+) {
+    let [title_a, _, row, _, notice_a] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(9),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(area);
+    f.render_widget(
+        Paragraph::new(title.bold()).alignment(Alignment::Center),
+        title_a,
+    );
+    let areas = Layout::horizontal(vec![Constraint::Length(18); cards.len()])
+        .flex(Flex::Center)
+        .spacing(1)
+        .split(row);
+    for (i, (heading, body)) in cards.into_iter().enumerate() {
+        titled_card(f, areas[i], heading, body, i == cursor);
+    }
+    if let Some(notice) = notice {
+        f.render_widget(
+            Paragraph::new(format!("{notice}.").red()).alignment(Alignment::Center),
+            notice_a,
+        );
+    }
+}
+
+fn draw_rest(f: &mut Frame, run: &RunView, cursor: usize, area: Rect) {
+    let cards = rest_choices(run)
+        .into_iter()
+        .map(|choice| match choice {
+            RestChoice::Heal => (
+                ("Heal", Color::Blue),
+                vec![
+                    Line::from(
+                        format!(
+                            "+{} HP",
+                            balance::REST_HEAL.min(run.hero.max_hp - run.hero.hp)
+                        )
+                        .green(),
+                    ),
+                    Line::from(format!("HP {}", hp(run)).dark_gray()),
+                ],
+            ),
+            RestChoice::Upgrade(at) => {
+                let plus = run.items[at].upgraded().unwrap();
+                let body = vec![
+                    Line::from(plus.name().bold()),
+                    Line::from(item_effect(plus).dark_gray()),
+                ];
+                (("Upgrade", ACCENT), body)
+            }
+        })
+        .collect();
+    draw_cards(
+        f,
+        "A quiet camp. Rest or upgrade?",
+        cards,
+        cursor,
+        None,
+        area,
+    );
+}
+
+fn draw_rested(f: &mut Frame, run: &RunView, text: &str, area: Rect) {
     let [_, body] = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(area);
     f.render_widget(
         Paragraph::new(vec![
             Line::from("A quiet camp.".bold()),
             Line::from(""),
-            Line::from(format!("You rest. +{healed} HP").green()),
+            Line::from(text.to_string().green()),
             Line::from(format!("HP {}", hp(run)).dark_gray()),
         ])
         .alignment(Alignment::Center),
         body,
     );
+}
+
+fn draw_reward(f: &mut Frame, app: &App, cursor: usize, notice: Option<&str>, area: Rect) {
+    let cards = app
+        .rewards
+        .iter()
+        .flatten()
+        .map(|reward| match reward {
+            Reward::Item(item) => {
+                let body = vec![
+                    Line::from(item.name().bold()),
+                    Line::from(item_effect(*item).dark_gray()),
+                    Line::from(""),
+                    Line::from(
+                        format!("Items {}/{}", app.run.items.len(), balance::ITEM_SLOTS)
+                            .dark_gray(),
+                    ),
+                ];
+                (("Item", ACCENT), body)
+            }
+            Reward::Consumable(c) => (
+                ("Consumable", Color::Green),
+                vec![
+                    Line::from(c.name().bold()),
+                    Line::from(consumable_effect(*c).dark_gray()),
+                ],
+            ),
+            Reward::Freeze => (
+                ("Freeze", Color::Blue),
+                vec![
+                    Line::from("covers a missed day".dark_gray()),
+                    Line::from(""),
+                    Line::from(
+                        format!("Freezes {}/{}", app.freezes, balance::FREEZE_CAP).dark_gray(),
+                    ),
+                ],
+            ),
+        })
+        .collect();
+    draw_cards(f, "You won. Pick one reward.", cards, cursor, notice, area);
 }
 
 fn bar(hp: u32, max: u32, color: Color) -> Span<'static> {
@@ -1282,13 +1522,22 @@ fn goods_line(goods: Goods) -> (String, String) {
     }
 }
 
-fn item_effect(item: habitrogue::fight::Item) -> String {
-    use habitrogue::fight::Item;
+fn item_effect(item: Item) -> String {
     match item {
         Item::IronSword => format!("Item: +{} ATK", balance::IRON_SWORD_ATK),
         Item::Buckler => format!("Item: +{} DEF", balance::BUCKLER_DEF),
         Item::SwiftBoots => "Item: you strike first, even against fast enemies".to_string(),
         Item::ThickGloves => "Item: thorns never prick you".to_string(),
+        Item::IronSwordPlus => format!("Item: +{} ATK", balance::IRON_SWORD_PLUS_ATK),
+        Item::BucklerPlus => format!("Item: +{} DEF", balance::BUCKLER_PLUS_DEF),
+        Item::SwiftBootsPlus => format!(
+            "Item: you strike first, even against fast enemies, +{} ATK",
+            balance::SWIFT_BOOTS_PLUS_ATK
+        ),
+        Item::ThickGlovesPlus => format!(
+            "Item: thorns never prick you, +{} DEF",
+            balance::THICK_GLOVES_PLUS_DEF
+        ),
     }
 }
 
