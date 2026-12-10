@@ -1,10 +1,10 @@
-//! Run engine: map and enemy generation from a Run's seed, Step accrual and the Hero's HP.
+//! Run engine: map, enemy and shop stock generation from a Run's seed, Step accrual and the Hero's HP.
 
 use chrono::NaiveDate;
 
-use crate::NodeKind;
 use crate::balance;
-use crate::fight::{self, Enemy, Fighter};
+use crate::fight::{self, Consumable, Enemy, Fighter, Item};
+use crate::{Goods, NodeKind};
 
 /// Steps left today: one accrues per Game date from `opened_on`, banked up to [`balance::STEP_CAP`], minus those spent on `played_on` dates.
 pub fn steps(opened_on: NaiveDate, today: NaiveDate, played_on: &[NaiveDate]) -> u32 {
@@ -25,18 +25,49 @@ pub fn hero(hp: u32) -> Fighter {
     }
 }
 
-/// The Hero's HP after the Nodes played, each `node` an index into its layer of the map for `seed`.
-pub fn hero_hp(seed: u64, played: &[usize]) -> u32 {
+/// One Node played, with the Items the Hero held and the Consumables it spent there.
+pub struct Played {
+    pub node: usize,
+    pub items: Vec<Item>,
+    pub consumables: Vec<Consumable>,
+}
+
+/// The Hero's HP after the Nodes `played`, one per layer of the map for `seed`.
+pub fn hero_hp(seed: u64, played: &[Played]) -> u32 {
     let map = map(seed);
     let mut hp = balance::HERO_HP;
-    for (layer, node) in played.iter().enumerate() {
-        match map[layer][*node] {
+    for (layer, play) in played.iter().enumerate() {
+        match map[layer][play.node] {
             NodeKind::Rest => hp = (hp + balance::REST_HEAL).min(balance::HERO_HP),
-            NodeKind::Fight => hp = fight::resolve(&hero(hp), &enemy(seed, layer, *node)).hero_hp,
+            NodeKind::Fight => {
+                hp = fight::resolve(
+                    &hero(hp),
+                    &enemy(seed, layer, play.node),
+                    &play.items,
+                    &play.consumables,
+                )
+                .hero_hp
+            }
             _ => {}
         }
     }
     hp
+}
+
+/// The stock of the shop Node at `node` in `layer` of the map for `seed`: distinct Items, then distinct Consumables.
+pub fn shop(seed: u64, layer: usize, node: usize) -> Vec<Goods> {
+    let mut rng = Rng(seed ^ ((layer * 8 + node + 1) as u64).wrapping_mul(0xA24B_AED4_963E_E407));
+    let items = rng.sample(balance::ITEMS.len(), balance::SHOP_ITEMS);
+    let consumables = rng.sample(balance::CONSUMABLES.len(), balance::SHOP_CONSUMABLES);
+    items
+        .into_iter()
+        .map(|i| Goods::Item(balance::ITEMS[i].0))
+        .chain(
+            consumables
+                .into_iter()
+                .map(|c| Goods::Consumable(balance::CONSUMABLES[c].0)),
+        )
+        .collect()
 }
 
 /// The enemy of the fight Node at `node` in `layer` of the map for `seed`, from [`balance::ENEMIES`].
@@ -69,6 +100,14 @@ impl Rng {
 
     fn below(&mut self, n: u64) -> u64 {
         self.next() % n
+    }
+
+    /// `k` distinct indices below `n`, in drawn order.
+    fn sample(&mut self, n: usize, k: usize) -> Vec<usize> {
+        let mut pool: Vec<usize> = (0..n).collect();
+        (0..k)
+            .map(|_| pool.swap_remove(self.below(pool.len() as u64) as usize))
+            .collect()
     }
 
     fn pick(&mut self, weights: &[(NodeKind, u64)]) -> NodeKind {

@@ -19,7 +19,7 @@ fn open_with_fight() -> (Game, FakeClock, usize) {
 #[test]
 fn committing_a_fight_ends_exactly_as_its_preview_said() {
     let (mut game, _clock, fight) = open_with_fight();
-    let preview = game.preview(fight).unwrap();
+    let preview = game.preview(fight, &[]).unwrap();
     assert!(preview.fight.won);
 
     game.choose_node(fight).unwrap();
@@ -35,7 +35,7 @@ fn winning_a_fight_pays_no_gold() {
     let read = game.add_habit("Read", Schedule::EveryDay).unwrap();
     game.mark_habit_done(read, date("2025-03-03")).unwrap();
     let before = game.run().unwrap().gold;
-    assert!(game.preview(fight).unwrap().fight.won);
+    assert!(game.preview(fight, &[]).unwrap().fight.won);
 
     game.choose_node(fight).unwrap();
 
@@ -50,7 +50,7 @@ fn every_ordinary_enemy_shows_one_trait() {
         for (node, kind) in map[0].iter().enumerate() {
             if *kind == NodeKind::Fight {
                 assert_eq!(
-                    game.preview(node).unwrap().enemy.traits.len(),
+                    game.preview(node, &[]).unwrap().enemy.traits.len(),
                     1,
                     "seed {seed}"
                 );
@@ -66,7 +66,7 @@ fn only_fight_nodes_have_a_preview() {
         let map = game.run().unwrap().map;
         if let Some(other) = map[0].iter().position(|n| *n != NodeKind::Fight) {
             assert!(
-                matches!(game.preview(other), Err(Error::NotPlayable)),
+                matches!(game.preview(other, &[]), Err(Error::NotPlayable)),
                 "seed {seed}"
             );
         }
@@ -80,7 +80,9 @@ fn walk_to_a_losing_fight() -> (Game, FakeClock, usize) {
         let map = game.run().unwrap().map;
         for (layer, nodes) in map[..6].iter().enumerate() {
             clock.set(&format!("2025-03-0{}T10:00:00+01:00", 3 + layer));
-            let previews: Vec<_> = (0..nodes.len()).map(|n| game.preview(n).ok()).collect();
+            let previews: Vec<_> = (0..nodes.len())
+                .map(|n| game.preview(n, &[]).ok())
+                .collect();
             if let Some(losing) = previews
                 .iter()
                 .position(|p| p.as_ref().is_some_and(|p| !p.fight.won))

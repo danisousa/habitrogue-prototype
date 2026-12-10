@@ -60,6 +60,20 @@ const MIGRATIONS: &[&str] = &[
         recorded_at TEXT NOT NULL
     );
 ",
+    "
+    CREATE TABLE purchases (
+        run_id INTEGER NOT NULL REFERENCES runs (id),
+        layer INTEGER NOT NULL,
+        offer INTEGER NOT NULL,
+        goods TEXT NOT NULL,
+        recorded_at TEXT NOT NULL
+    );
+    CREATE TABLE fight_consumables (
+        run_id INTEGER NOT NULL REFERENCES runs (id),
+        layer INTEGER NOT NULL,
+        consumable TEXT NOT NULL
+    );
+",
 ];
 
 /// A Habit row with its latest Schedule key.
@@ -300,19 +314,28 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Records the Node chosen in a Run's next layer, by its position in that layer.
+    /// Records the Node chosen in `layer` of a Run, by its position in that layer, with the Consumables spent on it.
     pub fn insert_play(
-        &self,
+        &mut self,
         run_id: i64,
+        layer: usize,
         node: usize,
+        consumables: &[&str],
         played_on: NaiveDate,
         recorded_at: DateTime<Utc>,
     ) -> Result<()> {
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "INSERT INTO node_plays (run_id, node, played_on, recorded_at) VALUES (?1, ?2, ?3, ?4)",
             (run_id, node as i64, played_on, recorded_at),
         )?;
-        Ok(())
+        for consumable in consumables {
+            tx.execute(
+                "INSERT INTO fight_consumables (run_id, layer, consumable) VALUES (?1, ?2, ?3)",
+                (run_id, layer as i64, consumable),
+            )?;
+        }
+        tx.commit()
     }
 
     /// A Run's plays as `(node, played_on)`, in layer order.
@@ -320,6 +343,52 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare("SELECT node, played_on FROM node_plays WHERE run_id = ?1 ORDER BY rowid")?;
+        stmt.query_map([run_id], |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?)))?
+            .collect()
+    }
+
+    /// Buys the `offer`th offer of the shop in `layer` of a Run with its Gold.
+    pub fn buy(
+        &mut self,
+        run_id: i64,
+        layer: usize,
+        offer: usize,
+        goods: &str,
+        price: u32,
+        recorded_at: DateTime<Utc>,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO purchases (run_id, layer, offer, goods, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            (run_id, layer as i64, offer as i64, goods, recorded_at),
+        )?;
+        tx.execute(
+            "INSERT INTO gold_ledger (run_id, amount, recorded_at) VALUES (?1, ?2, ?3)",
+            (run_id, -i64::from(price), recorded_at),
+        )?;
+        tx.commit()
+    }
+
+    /// A Run's purchases as `(layer, offer, goods)`, oldest first.
+    pub fn purchases(&self, run_id: i64) -> Result<Vec<(usize, usize, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT layer, offer, goods FROM purchases WHERE run_id = ?1 ORDER BY rowid",
+        )?;
+        stmt.query_map([run_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)? as usize,
+                r.get::<_, i64>(1)? as usize,
+                r.get(2)?,
+            ))
+        })?
+        .collect()
+    }
+
+    /// The Consumables spent in a Run's fights as `(layer, consumable)`.
+    pub fn spent_consumables(&self, run_id: i64) -> Result<Vec<(usize, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT layer, consumable FROM fight_consumables WHERE run_id = ?1")?;
         stmt.query_map([run_id], |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?)))?
             .collect()
     }

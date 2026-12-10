@@ -30,6 +30,14 @@ pub enum Error {
     NotPlayable,
     /// A Node chosen after the Hero fell, which closes the Run until the next Monday.
     RunClosed,
+    /// A shop command while the Hero is not standing at a shop.
+    NotAtShop,
+    /// A purchase of an offer already bought.
+    SoldOut,
+    /// An Item purchase while every Item slot is taken.
+    SlotsFull,
+    /// A fight committed with a Consumable the Hero does not hold.
+    NoConsumable,
     /// The SQLite store failed.
     Store(rusqlite::Error),
 }
@@ -45,6 +53,10 @@ impl std::fmt::Display for Error {
             Error::NoStep => write!(f, "no Step left"),
             Error::NotPlayable => write!(f, "this Node cannot be played yet"),
             Error::RunClosed => write!(f, "the Run is closed"),
+            Error::NotAtShop => write!(f, "the Hero is not at a shop"),
+            Error::SoldOut => write!(f, "this offer is sold out"),
+            Error::SlotsFull => write!(f, "every Item slot is taken"),
+            Error::NoConsumable => write!(f, "the Hero does not hold that Consumable"),
             Error::Store(e) => e.fmt(f),
         }
     }
@@ -154,6 +166,62 @@ pub struct Hero {
     pub def: u32,
 }
 
+/// What a shop sells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Goods {
+    Item(fight::Item),
+    Consumable(fight::Consumable),
+}
+
+impl Goods {
+    /// The Gold it costs, from [`balance::ITEMS`] or [`balance::CONSUMABLES`].
+    pub fn price(self) -> u32 {
+        match self {
+            Goods::Item(item) => balance::ITEMS.iter().find(|(i, _)| *i == item).unwrap().1,
+            Goods::Consumable(c) => {
+                balance::CONSUMABLES
+                    .iter()
+                    .find(|(i, _)| *i == c)
+                    .unwrap()
+                    .1
+            }
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Goods::Item(fight::Item::IronSword) => "item:iron_sword",
+            Goods::Item(fight::Item::Buckler) => "item:buckler",
+            Goods::Item(fight::Item::SwiftBoots) => "item:swift_boots",
+            Goods::Item(fight::Item::ThickGloves) => "item:thick_gloves",
+            Goods::Consumable(fight::Consumable::Whetstone) => "consumable:whetstone",
+            Goods::Consumable(fight::Consumable::HealingDraught) => "consumable:healing_draught",
+            Goods::Consumable(fight::Consumable::AcidFlask) => "consumable:acid_flask",
+        }
+    }
+
+    fn from_key(key: &str) -> Goods {
+        balance::ITEMS
+            .iter()
+            .map(|(i, _)| Goods::Item(*i))
+            .chain(
+                balance::CONSUMABLES
+                    .iter()
+                    .map(|(c, _)| Goods::Consumable(*c)),
+            )
+            .find(|g| g.key() == key)
+            .unwrap_or_else(|| unreachable!("unknown goods {key}"))
+    }
+}
+
+/// One line of a shop's stock.
+pub struct Offer {
+    pub goods: Goods,
+    pub price: u32,
+    /// Whether it was already bought.
+    pub sold: bool,
+}
+
 /// The Preview of a fight Node: its enemy and the exact outcome of fighting it now.
 pub struct Preview {
     pub enemy: fight::Enemy,
@@ -174,6 +242,10 @@ pub struct RunView {
     /// Layers passed, which is the index of the next layer to choose from.
     pub layer: usize,
     pub hero: Hero,
+    /// The Items the Hero carries, in purchase order.
+    pub items: Vec<fight::Item>,
+    /// The Consumables the Hero holds with how many of each.
+    pub consumables: Vec<(fight::Consumable, u32)>,
     /// Whether the Hero fell, closing the Run early; the next Run still opens on `closes_on`.
     pub closed: bool,
 }
@@ -308,57 +380,133 @@ impl Game {
         let run = self.open_run()?;
         let today = self.today()?;
         let plays = self.store.plays(run.id)?;
-        let map = run::map(run.seed);
-        let played: Vec<usize> = plays.iter().map(|(node, _)| *node).collect();
-        let hp = run::hero_hp(run.seed, &played);
+        let state = self.state(&run)?;
+        let hero = fight::equip(&run::hero(state.hp), &state.items);
         Ok(RunView {
             steps: steps_left(&run, &plays, today),
             layer: plays.len(),
-            closed: hp == 0,
+            closed: state.hp == 0,
             hero: Hero {
-                hp,
+                hp: state.hp,
                 max_hp: balance::HERO_HP,
-                atk: balance::HERO_ATK,
-                def: balance::HERO_DEF,
+                atk: hero.atk,
+                def: hero.def,
             },
+            items: state.items,
+            consumables: state.consumables,
             opened_on: run.opened_on,
             closes_on: run.closes_on,
             gold: self.store.gold(run.id)?,
-            map,
+            map: run::map(run.seed),
         })
     }
 
     /// Plays the `node`th Node of the next layer, spending a Step; fails with [`Error::RunClosed`], [`Error::NoStep`] or [`Error::NotPlayable`].
     pub fn choose_node(&mut self, node: usize) -> Result<()> {
+        self.play(node, &[])
+    }
+
+    /// Commits the fight at the `node`th Node of the next layer, spending a Step and the `consumables`; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is not a fight, or with [`Error::NoConsumable`].
+    pub fn choose_fight(&mut self, node: usize, consumables: &[fight::Consumable]) -> Result<()> {
+        let run = self.open_run()?;
+        let state = self.state(&run)?;
+        if run::map(run.seed)[state.played.len()][node] != NodeKind::Fight {
+            return Err(Error::NotPlayable);
+        }
+        let held = |c| {
+            state
+                .consumables
+                .iter()
+                .find(|(held, _)| *held == c)
+                .map_or(0, |(_, count)| *count)
+        };
+        if consumables
+            .iter()
+            .any(|c| consumables.iter().filter(|x| *x == c).count() as u32 > held(*c))
+        {
+            return Err(Error::NoConsumable);
+        }
+        self.play(node, consumables)
+    }
+
+    fn play(&mut self, node: usize, consumables: &[fight::Consumable]) -> Result<()> {
         let run = self.open_run()?;
         let today = self.today()?;
         let plays = self.store.plays(run.id)?;
-        let played: Vec<usize> = plays.iter().map(|(node, _)| *node).collect();
-        if run::hero_hp(run.seed, &played) == 0 {
+        if self.state(&run)?.hp == 0 {
             return Err(Error::RunClosed);
         }
         if steps_left(&run, &plays, today) == 0 {
             return Err(Error::NoStep);
         }
-        if ![NodeKind::Rest, NodeKind::Fight].contains(&run::map(run.seed)[plays.len()][node]) {
+        if run::map(run.seed)[plays.len()][node] == NodeKind::Event {
             return Err(Error::NotPlayable);
         }
         let recorded_at = self.clock.now().to_utc();
-        Ok(self.store.insert_play(run.id, node, today, recorded_at)?)
+        let keys: Vec<&str> = consumables
+            .iter()
+            .map(|c| Goods::Consumable(*c).key())
+            .collect();
+        Ok(self
+            .store
+            .insert_play(run.id, plays.len(), node, &keys, today, recorded_at)?)
     }
 
-    /// The Preview of the `node`th Node of the next layer; fails with [`Error::NotPlayable`] if it is not a fight.
-    pub fn preview(&mut self, node: usize) -> Result<Preview> {
+    /// The Preview of the `node`th Node of the next layer with the `consumables` toggled on; fails with [`Error::NotPlayable`] if it is not a fight.
+    pub fn preview(&mut self, node: usize, consumables: &[fight::Consumable]) -> Result<Preview> {
         let run = self.open_run()?;
-        let plays = self.store.plays(run.id)?;
-        let layer = plays.len();
+        let state = self.state(&run)?;
+        let layer = state.played.len();
         if run::map(run.seed)[layer][node] != NodeKind::Fight {
             return Err(Error::NotPlayable);
         }
-        let played: Vec<usize> = plays.iter().map(|(node, _)| *node).collect();
         let enemy = run::enemy(run.seed, layer, node);
-        let fight = fight::resolve(&run::hero(run::hero_hp(run.seed, &played)), &enemy);
+        let fight = fight::resolve(&run::hero(state.hp), &enemy, &state.items, consumables);
         Ok(Preview { enemy, fight })
+    }
+
+    /// The stock of the shop the Hero stands at, which stays open until the next Node is chosen; fails with [`Error::NotAtShop`].
+    pub fn shop(&mut self) -> Result<Vec<Offer>> {
+        let run = self.open_run()?;
+        let state = self.state(&run)?;
+        let Some(layer) = state.played.len().checked_sub(1) else {
+            return Err(Error::NotAtShop);
+        };
+        let node = state.played[layer].node;
+        if run::map(run.seed)[layer][node] != NodeKind::Shop {
+            return Err(Error::NotAtShop);
+        }
+        Ok(run::shop(run.seed, layer, node)
+            .into_iter()
+            .enumerate()
+            .map(|(at, goods)| Offer {
+                goods,
+                price: goods.price(),
+                sold: state.bought.contains(&(layer, at)),
+            })
+            .collect())
+    }
+
+    /// Buys the `offer`th offer of the shop the Hero stands at with the open Run's Gold; fails with [`Error::NotAtShop`], [`Error::SoldOut`], [`Error::SlotsFull`] or [`Error::NotEnoughGold`].
+    pub fn buy(&mut self, offer: usize) -> Result<()> {
+        let offers = self.shop()?;
+        let run = self.open_run()?;
+        let state = self.state(&run)?;
+        let Offer { goods, price, sold } = offers[offer];
+        if sold {
+            return Err(Error::SoldOut);
+        }
+        if matches!(goods, Goods::Item(_)) && state.items.len() >= balance::ITEM_SLOTS {
+            return Err(Error::SlotsFull);
+        }
+        if self.store.gold(run.id)? < price {
+            return Err(Error::NotEnoughGold);
+        }
+        let recorded_at = self.clock.now().to_utc();
+        let layer = state.played.len() - 1;
+        Ok(self
+            .store
+            .buy(run.id, layer, offer, goods.key(), price, recorded_at)?)
     }
 
     /// Buys a Freeze with the open Run's Gold; fails with [`Error::FreezeCap`] at the cap or [`Error::NotEnoughGold`].
@@ -417,6 +565,69 @@ impl Game {
         })
     }
 
+    /// The Run's Hero rebuilt from its plays, purchases and spent Consumables.
+    fn state(&self, run: &store::StoredRun) -> Result<RunState> {
+        let purchases: Vec<(usize, usize, Goods)> = self
+            .store
+            .purchases(run.id)?
+            .into_iter()
+            .map(|(layer, offer, key)| (layer, offer, Goods::from_key(&key)))
+            .collect();
+        let spent: Vec<(usize, fight::Consumable)> = self
+            .store
+            .spent_consumables(run.id)?
+            .into_iter()
+            .map(|(layer, key)| match Goods::from_key(&key) {
+                Goods::Consumable(c) => (layer, c),
+                Goods::Item(_) => unreachable!("an Item spent in a fight"),
+            })
+            .collect();
+        // Items bought at a shop help from the next layer on.
+        let items_before = |layer: usize| -> Vec<fight::Item> {
+            purchases
+                .iter()
+                .filter_map(|(at, _, goods)| match goods {
+                    Goods::Item(item) if *at < layer => Some(*item),
+                    _ => None,
+                })
+                .collect()
+        };
+        let played: Vec<run::Played> = self
+            .store
+            .plays(run.id)?
+            .into_iter()
+            .enumerate()
+            .map(|(layer, (node, _))| run::Played {
+                node,
+                items: items_before(layer),
+                consumables: spent
+                    .iter()
+                    .filter(|(at, _)| *at == layer)
+                    .map(|(_, c)| *c)
+                    .collect(),
+            })
+            .collect();
+        let consumables = balance::CONSUMABLES
+            .iter()
+            .map(|(c, _)| {
+                let bought = purchases
+                    .iter()
+                    .filter(|(_, _, g)| *g == Goods::Consumable(*c))
+                    .count();
+                let used = spent.iter().filter(|(_, s)| s == c).count();
+                (*c, (bought - used) as u32)
+            })
+            .filter(|(_, held)| *held > 0)
+            .collect();
+        Ok(RunState {
+            hp: run::hero_hp(run.seed, &played),
+            items: items_before(usize::MAX),
+            consumables,
+            bought: purchases.iter().map(|(l, o, _)| (*l, *o)).collect(),
+            played,
+        })
+    }
+
     fn schedule_history(&self, habit: i64) -> Result<Vec<(NaiveDate, Schedule)>> {
         Ok(self
             .store
@@ -469,6 +680,16 @@ impl Game {
         }
         Ok(())
     }
+}
+
+/// The open Run's Hero as rebuilt from raw facts.
+struct RunState {
+    played: Vec<run::Played>,
+    hp: u32,
+    items: Vec<fight::Item>,
+    consumables: Vec<(fight::Consumable, u32)>,
+    /// Shop offers bought, as `(layer, offer)`.
+    bought: Vec<(usize, usize)>,
 }
 
 fn steps_left(run: &store::StoredRun, plays: &[(usize, NaiveDate)], today: NaiveDate) -> u32 {
