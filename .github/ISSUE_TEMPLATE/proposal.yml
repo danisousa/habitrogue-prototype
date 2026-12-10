@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Proposals are discussed before any code is written, so please wait until the issue is accepted before opening a pull request. See [CONTRIBUTING.md](https://github.com/danisousa/habitrogue/blob/main/CONTRIBUTING.md).
+        Proposals are discussed before any code is written, so please wait until the issue is accepted before opening a pull request. See [CONTRIBUTING.md](https://github.com/danisousa/habitrogue-prototype/blob/main/CONTRIBUTING.md).
   - type: textarea
     id: problem
     attributes:

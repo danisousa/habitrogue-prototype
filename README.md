@@ -13,8 +13,8 @@ Early development. Today you can add Habits and mark them done; Quests, Runs, th
 You need a stable Rust toolchain ([rustup](https://rustup.rs)) that supports the 2024 edition.
 
 ```sh
-git clone https://github.com/danisousa/habitrogue.git
-cd habitrogue
+git clone https://github.com/danisousa/habitrogue-prototype.git
+cd habitrogue-prototype
 cargo run --release
 ```
 
