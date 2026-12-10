@@ -51,6 +51,15 @@ const MIGRATIONS: &[&str] = &[
         refunded_on TEXT
     );
 ",
+    "
+    ALTER TABLE runs ADD COLUMN seed INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE node_plays (
+        run_id INTEGER NOT NULL REFERENCES runs (id),
+        node INTEGER NOT NULL,
+        played_on TEXT NOT NULL,
+        recorded_at TEXT NOT NULL
+    );
+",
 ];
 
 /// A Habit row with its latest Schedule key.
@@ -65,6 +74,7 @@ pub struct StoredRun {
     pub id: i64,
     pub opened_on: NaiveDate,
     pub closes_on: NaiveDate,
+    pub seed: u64,
 }
 
 /// The raw facts in one SQLite connection.
@@ -266,13 +276,15 @@ impl Store {
     pub fn latest_run(&self) -> Result<Option<StoredRun>> {
         self.conn
             .query_row(
-                "SELECT id, opened_on, closes_on FROM runs ORDER BY id DESC LIMIT 1",
+                "SELECT id, opened_on, closes_on, seed FROM runs ORDER BY id DESC LIMIT 1",
                 [],
                 |r| {
                     Ok(StoredRun {
                         id: r.get(0)?,
                         opened_on: r.get(1)?,
                         closes_on: r.get(2)?,
+                        // SQLite integers are signed; the seed round-trips through its bits.
+                        seed: r.get::<_, i64>(3)? as u64,
                     })
                 },
             )
@@ -280,12 +292,36 @@ impl Store {
     }
 
     /// Opens a Run; returns its id.
-    pub fn insert_run(&self, opened_on: NaiveDate, closes_on: NaiveDate) -> Result<i64> {
+    pub fn insert_run(&self, opened_on: NaiveDate, closes_on: NaiveDate, seed: u64) -> Result<i64> {
         self.conn.execute(
-            "INSERT INTO runs (opened_on, closes_on) VALUES (?1, ?2)",
-            (opened_on, closes_on),
+            "INSERT INTO runs (opened_on, closes_on, seed) VALUES (?1, ?2, ?3)",
+            (opened_on, closes_on, seed as i64),
         )?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Records the Node chosen in a Run's next layer, by its position in that layer.
+    pub fn insert_play(
+        &self,
+        run_id: i64,
+        node: usize,
+        played_on: NaiveDate,
+        recorded_at: DateTime<Utc>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO node_plays (run_id, node, played_on, recorded_at) VALUES (?1, ?2, ?3, ?4)",
+            (run_id, node as i64, played_on, recorded_at),
+        )?;
+        Ok(())
+    }
+
+    /// A Run's plays as `(node, played_on)`, in layer order.
+    pub fn plays(&self, run_id: i64) -> Result<Vec<(usize, NaiveDate)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT node, played_on FROM node_plays WHERE run_id = ?1 ORDER BY rowid")?;
+        stmt.query_map([run_id], |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?)))?
+            .collect()
     }
 
     /// Stores the latest Game date seen.

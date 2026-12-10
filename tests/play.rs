@@ -1,0 +1,112 @@
+mod support;
+
+use habitrogue::{Error, Game, NodeKind};
+use support::{FakeClock, open_with_seed};
+
+/// A Game installed on a Monday whose first `layers` layers each offer a rest.
+fn open_with_rests(layers: usize) -> (Game, FakeClock) {
+    for seed in 0.. {
+        let (mut game, clock) = open_with_seed("2025-03-03T10:00:00+01:00", seed);
+        let map = game.run().unwrap().map;
+        if map[..layers].iter().all(|l| l.contains(&NodeKind::Rest)) {
+            return (game, clock);
+        }
+    }
+    unreachable!()
+}
+
+fn rest_in(layer: &[NodeKind]) -> usize {
+    layer.iter().position(|n| *n == NodeKind::Rest).unwrap()
+}
+
+#[test]
+fn choosing_a_node_spends_a_step_and_advances_a_layer() {
+    let (mut game, _clock) = open_with_rests(1);
+    let map = game.run().unwrap().map;
+
+    game.choose_node(rest_in(&map[0])).unwrap();
+
+    let run = game.run().unwrap();
+    assert_eq!(run.layer, 1);
+    assert_eq!(run.steps, 0);
+}
+
+#[test]
+fn without_steps_play_cannot_advance() {
+    let (mut game, _clock) = open_with_rests(2);
+    let map = game.run().unwrap().map;
+    game.choose_node(rest_in(&map[0])).unwrap();
+
+    let refused = game.choose_node(rest_in(&map[1]));
+
+    assert!(matches!(refused, Err(Error::NoStep)));
+    assert_eq!(game.run().unwrap().layer, 1);
+}
+
+#[test]
+fn a_skipped_day_can_be_caught_up_with_banked_steps() {
+    let (mut game, clock) = open_with_rests(3);
+    let map = game.run().unwrap().map;
+
+    clock.set("2025-03-05T10:00:00+01:00");
+    for layer in &map[..3] {
+        game.choose_node(rest_in(layer)).unwrap();
+    }
+
+    let run = game.run().unwrap();
+    assert_eq!(run.layer, 3);
+    assert_eq!(run.steps, 0);
+}
+
+#[test]
+fn moving_the_clock_back_never_grants_extra_steps() {
+    let (mut game, clock) = open_with_rests(2);
+    let map = game.run().unwrap().map;
+    game.choose_node(rest_in(&map[0])).unwrap();
+    clock.set("2025-03-04T10:00:00+01:00");
+    game.choose_node(rest_in(&map[1])).unwrap();
+
+    clock.set("2025-03-03T10:00:00+01:00");
+    assert_eq!(game.run().unwrap().steps, 0);
+    clock.set("2025-03-04T23:00:00+01:00");
+    assert_eq!(game.run().unwrap().steps, 0);
+}
+
+#[test]
+fn nodes_other_than_rest_are_not_playable_yet_and_cost_no_step() {
+    for seed in 0..50 {
+        let (mut game, _clock) = open_with_seed("2025-03-03T10:00:00+01:00", seed);
+        let map = game.run().unwrap().map;
+        let Some(other) = map[0].iter().position(|n| *n != NodeKind::Rest) else {
+            continue;
+        };
+
+        let refused = game.choose_node(other);
+
+        assert!(matches!(refused, Err(Error::NotPlayable)), "seed {seed}");
+        let run = game.run().unwrap();
+        assert_eq!((run.layer, run.steps), (0, 1), "seed {seed}");
+    }
+}
+
+#[test]
+fn resting_never_heals_above_max_hp() {
+    let (mut game, _clock) = open_with_rests(1);
+    let map = game.run().unwrap().map;
+
+    game.choose_node(rest_in(&map[0])).unwrap();
+
+    let hero = game.run().unwrap().hero;
+    assert_eq!(hero.hp, hero.max_hp);
+}
+
+#[test]
+fn the_next_run_starts_back_at_the_first_layer() {
+    let (mut game, clock) = open_with_rests(1);
+    let map = game.run().unwrap().map;
+    game.choose_node(rest_in(&map[0])).unwrap();
+
+    clock.set("2025-03-10T10:00:00+01:00");
+    let run = game.run().unwrap();
+    assert_eq!((run.layer, run.steps), (0, 1));
+}
