@@ -18,6 +18,12 @@ pub const QUEST_DUE_BONUS: u32 = 4;
 pub const FREEZE_PRICE: u32 = 60;
 /// The most Freezes the player can hold through buying or rewards.
 pub const FREEZE_CAP: u32 = 3;
+/// Essence a closing Run pays per layer passed.
+pub const ESSENCE_PER_LAYER: u32 = 5;
+/// Essence added when the Boss was beaten.
+pub const BOSS_ESSENCE: u32 = 20;
+/// Gold left at Run close that converts to one Essence.
+pub const GOLD_PER_ESSENCE: u32 = 10;
 /// The most Steps the player can bank.
 pub const STEP_CAP: u32 = 3;
 /// The Hero's base and maximum HP.
@@ -73,6 +79,12 @@ pub const ENEMIES: [(&str, u32, u32, u32, Trait); 6] = [
     ("Shell beetle", 20, 5, 3, Trait::Armoured),
     ("Briar wolf", 22, 7, 2, Trait::Thorns),
     ("Grave knight", 26, 8, 3, Trait::Armoured),
+];
+/// Bosses as `(name, HP, ATK, DEF)`; a Run draws one with 2 or 3 of the Traits.
+pub const BOSSES: [(&str, u32, u32, u32); 3] = [
+    ("Bog king", 34, 8, 2),
+    ("Hollow warden", 30, 7, 3),
+    ("Thorn matriarch", 32, 9, 1),
 ];
 /// How often each Node type is drawn for a map layer, fight first.
 pub const NODE_WEIGHTS: [(NodeKind, u64); 4] = [

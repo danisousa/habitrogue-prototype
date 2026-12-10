@@ -106,6 +106,13 @@ const MIGRATIONS: &[&str] = &[
         freezes INTEGER NOT NULL
     );
 ",
+    "
+    CREATE TABLE essence_ledger (
+        run_id INTEGER UNIQUE REFERENCES runs (id),
+        amount INTEGER NOT NULL,
+        recorded_at TEXT NOT NULL
+    );
+",
 ];
 
 /// A Habit row with its latest Schedule key.
@@ -395,6 +402,24 @@ impl Store {
             "SELECT period_end FROM freeze_spends WHERE habit_id = ?1 AND refunded_on IS NULL",
         )?;
         stmt.query_map([habit_id], |r| r.get(0))?.collect()
+    }
+
+    /// Pays a closed Run's Essence, once per Run.
+    pub fn pay_essence(&self, run_id: i64, amount: u32, recorded_at: DateTime<Utc>) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO essence_ledger (run_id, amount, recorded_at) VALUES (?1, ?2, ?3)",
+            (run_id, amount, recorded_at),
+        )?;
+        Ok(())
+    }
+
+    /// The Essence balance.
+    pub fn essence(&self) -> Result<u32> {
+        self.conn.query_row(
+            "SELECT COALESCE(SUM(amount), 0) FROM essence_ledger",
+            [],
+            |r| r.get(0),
+        )
     }
 
     /// The Gold balance of a Run.

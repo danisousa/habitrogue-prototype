@@ -391,6 +391,8 @@ pub struct RunView {
     pub gold: u32,
     /// The map's layers in order: six layers of choices, then the Boss alone.
     pub map: Vec<Vec<NodeKind>>,
+    /// The Boss waiting at the map's last layer, with its Traits.
+    pub boss: fight::Enemy,
     /// Steps banked and not yet spent.
     pub steps: u32,
     /// Layers passed, which is the index of the next layer to choose from.
@@ -633,6 +635,7 @@ impl Game {
             closes_on: run.closes_on,
             gold: self.store.gold(run.id)?,
             map: run::map(run.seed),
+            boss: run::boss(run.seed),
         })
     }
 
@@ -717,11 +720,14 @@ impl Game {
         self.play(&run, node, &[], upgrade, None)
     }
 
-    /// Commits the fight at the `node`th Node of the next layer, spending a Step and the `consumables`; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is not a fight, or with [`Error::NoConsumable`].
+    /// Commits the fight or Boss at the `node`th Node of the next layer, spending a Step and the `consumables`; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is neither, or with [`Error::NoConsumable`].
     pub fn choose_fight(&mut self, node: usize, consumables: &[fight::Consumable]) -> Result<()> {
         let run = self.open_run()?;
         let state = self.state(&run)?;
-        if run::map(run.seed)[state.played.len()][node] != NodeKind::Fight {
+        if !matches!(
+            run::map(run.seed)[state.played.len()][node],
+            NodeKind::Fight | NodeKind::Boss
+        ) {
             return Err(Error::NotPlayable);
         }
         let held = |c| {
@@ -763,7 +769,7 @@ impl Game {
             .iter()
             .map(|c| Goods::Consumable(*c).key())
             .collect();
-        Ok(self.store.insert_play(
+        self.store.insert_play(
             run.id,
             plays.len(),
             node,
@@ -772,18 +778,24 @@ impl Game {
             event,
             today,
             recorded_at,
-        )?)
+        )?;
+        // Falling closes the Run at once, so it pays now rather than on Monday.
+        if self.state(run)?.hp == 0 {
+            self.pay_essence(run)?;
+        }
+        Ok(())
     }
 
-    /// The Preview of the `node`th Node of the next layer with the `consumables` toggled on; fails with [`Error::NotPlayable`] if it is not a fight.
+    /// The Preview of the `node`th Node of the next layer with the `consumables` toggled on; fails with [`Error::NotPlayable`] if it is neither a fight nor the Boss.
     pub fn preview(&mut self, node: usize, consumables: &[fight::Consumable]) -> Result<Preview> {
         let run = self.open_run()?;
         let state = self.state(&run)?;
         let layer = state.played.len();
-        if run::map(run.seed)[layer][node] != NodeKind::Fight {
+        let map = run::map(run.seed);
+        if !matches!(map[layer][node], NodeKind::Fight | NodeKind::Boss) {
             return Err(Error::NotPlayable);
         }
-        let enemy = run::enemy(run.seed, layer, node);
+        let enemy = run::foe(run.seed, &map, layer, node);
         let fight = fight::resolve(&run::hero(state.hp), &enemy, &state.items, consumables);
         Ok(Preview { enemy, fight })
     }
@@ -889,6 +901,12 @@ impl Game {
         Ok(self.store.spend_freeze(habit.0, miss.end, today)?)
     }
 
+    /// The Essence the player holds, paid by closed Runs and persisting across them.
+    pub fn essence(&mut self) -> Result<u32> {
+        self.open_run()?;
+        Ok(self.store.essence()?)
+    }
+
     /// The Freezes the player holds, which persist across Runs.
     pub fn freezes(&mut self) -> Result<u32> {
         self.today()?;
@@ -899,7 +917,10 @@ impl Game {
         let today = self.today()?;
         let opened_on = match self.store.latest_run()? {
             Some(run) if run.closes_on > today => return Ok(run),
-            Some(_) => today.week(Weekday::Mon).first_day(),
+            Some(run) => {
+                self.pay_essence(&run)?;
+                today.week(Weekday::Mon).first_day()
+            }
             None => today,
         };
         let closes_on = calendar::next_monday(today);
@@ -911,6 +932,20 @@ impl Game {
             closes_on,
             seed,
         })
+    }
+
+    /// Pays `run`'s Essence at its close: distance, plus leftover Gold and the Boss bonus if beaten unless the Hero fell.
+    fn pay_essence(&self, run: &store::StoredRun) -> Result<()> {
+        let layers = self.store.plays(run.id)?.len();
+        let mut essence = layers as u32 * balance::ESSENCE_PER_LAYER;
+        if self.state(run)?.hp > 0 {
+            essence += self.store.gold(run.id)? / balance::GOLD_PER_ESSENCE;
+            if layers == run::map(run.seed).len() {
+                essence += balance::BOSS_ESSENCE;
+            }
+        }
+        let recorded_at = self.clock.now().to_utc();
+        Ok(self.store.pay_essence(run.id, essence, recorded_at)?)
     }
 
     /// The Run's Hero rebuilt from its plays, purchases and spent Consumables.
