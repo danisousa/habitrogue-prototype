@@ -1,6 +1,7 @@
 //! Balance: every tunable number of the game, in one place.
 
 use crate::NodeKind;
+use crate::fight::Trait;
 
 /// Gold a Habit completion pays at Streak 0.
 pub const HABIT_BASE_GOLD: u32 = 10;
@@ -22,6 +23,17 @@ pub const HERO_ATK: u32 = 6;
 pub const HERO_DEF: u32 = 2;
 /// HP a rest Node heals, up to the Hero's maximum.
 pub const REST_HEAL: u32 = 15;
+/// HP the Hero loses for each hit it lands on an enemy with Thorns.
+pub const THORNS_DAMAGE: u32 = 1;
+/// Ordinary enemies, weakest first, as `(name, HP, ATK, DEF, Trait)`; a fight in layer `n` draws entry `n` or `n + 1`.
+pub const ENEMIES: [(&str, u32, u32, u32, Trait); 6] = [
+    ("Rat swarm", 12, 4, 0, Trait::Fast),
+    ("Mud imp", 14, 5, 1, Trait::Thorns),
+    ("Bog goblin", 16, 6, 1, Trait::Fast),
+    ("Shell beetle", 20, 5, 3, Trait::Armoured),
+    ("Briar wolf", 22, 7, 2, Trait::Thorns),
+    ("Grave knight", 26, 8, 3, Trait::Armoured),
+];
 /// How often each Node type is drawn for a map layer, fight first.
 pub const NODE_WEIGHTS: [(NodeKind, u64); 4] = [
     (NodeKind::Fight, 50),

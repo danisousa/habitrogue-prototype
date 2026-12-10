@@ -1,10 +1,11 @@
-//! TUI: tabs, the Habits screen, the add/edit wizard and the Play flow over the Game core.
+//! TUI: tabs, the Habits screen, the add/edit wizard and the Play flow with fights over the Game core.
 
 use std::error::Error;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{Datelike, Weekday, WeekdaySet};
-use habitrogue::{Game, HabitId, HabitRow, NodeKind, RunView, Schedule, balance};
+use habitrogue::fight::{Fight, Trait};
+use habitrogue::{Game, HabitId, HabitRow, NodeKind, Preview, RunView, Schedule, balance};
 use ratatui::{
     DefaultTerminal, Frame,
     crossterm::event::{self, Event, KeyCode, KeyEventKind},
@@ -31,6 +32,83 @@ const ASCII_BORDER: border::Set = border::Set {
     horizontal_top: "-",
     horizontal_bottom: "-",
 };
+
+const HIT_MS: u128 = 400;
+const BAR_WIDTH: usize = 14;
+const HERO_SPRITE: [&str; 5] = [
+    "   ___     ",
+    "  (o_o)    ",
+    " /|___|\\=> ",
+    "  |   |    ",
+    " _/   \\_   ",
+];
+const PET_SPRITE: [&str; 3] = ["  ,_,  ", " (o.o) ", " /)_)~ "];
+
+fn enemy_sprite(name: &str) -> [&'static str; 5] {
+    match name {
+        "Rat swarm" => [
+            "            ",
+            " ,~~.  ,~~. ",
+            "(o  )>(o  )>",
+            " `--'  `--' ",
+            "  ~~    ~~  ",
+        ],
+        "Mud imp" => [
+            "  \\_/   ",
+            " (o o)~ ",
+            " /|^|\\  ",
+            "  / \\   ",
+            " ^   ^  ",
+        ],
+        "Bog goblin" => [
+            "  ^   ^  ",
+            " (>.<)/  ",
+            "/|=-=|\\  ",
+            " |   |   ",
+            "_d   b_  ",
+        ],
+        "Shell beetle" => [
+            "   \\  /   ",
+            "  .-==-.  ",
+            " ( o  o ) ",
+            " /'-..-'\\ ",
+            "  /    \\  ",
+        ],
+        "Briar wolf" => [
+            "  /\\_/\\     ",
+            " ( o o )__  ",
+            "  > ^ <   )~",
+            "   || ||    ",
+            "   '' ''    ",
+        ],
+        _ => [
+            "   _[]_   ",
+            "  [ ++ ]  ",
+            " /|====|\\ ",
+            "  | || |  ",
+            "  _|  |_  ",
+        ],
+    }
+}
+
+fn trait_name(t: Trait) -> &'static str {
+    match t {
+        Trait::Fast => "fast",
+        Trait::Armoured => "armoured",
+        Trait::Thorns => "thorny",
+    }
+}
+
+fn trait_sentence(t: Trait) -> String {
+    match t {
+        Trait::Fast => "Fast: it strikes first.".to_string(),
+        Trait::Armoured => "Armoured: your first hit does nothing.".to_string(),
+        Trait::Thorns => format!(
+            "Thorns: you take {} for every hit you land.",
+            balance::THORNS_DAMAGE
+        ),
+    }
+}
 
 const KINDS: [&str; 3] = ["every day", "on fixed weekdays", "N times per week"];
 
@@ -85,7 +163,18 @@ impl Wizard {
 
 enum Play {
     Choose(usize),
-    Rest { healed: u32 },
+    Rest {
+        healed: u32,
+    },
+    Fight {
+        node: usize,
+        preview: Preview,
+    },
+    Animate {
+        preview: Preview,
+        started: Instant,
+        hp_before: u32,
+    },
 }
 
 struct App {
@@ -99,6 +188,8 @@ struct App {
     run: RunView,
     freezes: u32,
     play: Option<Play>,
+    /// The Preview of each Node in the next layer, for fight Nodes only.
+    previews: Vec<Option<Preview>>,
 }
 
 /// Runs the TUI until the player quits; fails on a terminal or Game error.
@@ -115,6 +206,7 @@ pub fn run(mut game: Game) -> Result<(), Box<dyn Error>> {
         run,
         freezes: 0,
         play: None,
+        previews: vec![],
     };
     let mut terminal = ratatui::init();
     let result = event_loop(&mut terminal, &mut app);
@@ -127,9 +219,18 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<(), Box<d
         app.habits = app.game.habits()?;
         app.run = app.game.run()?;
         app.freezes = app.game.freezes()?;
+        app.previews = match app.run.map.get(app.run.layer) {
+            Some(layer) => (0..layer.len()).map(|n| app.game.preview(n).ok()).collect(),
+            None => vec![],
+        };
         app.cursor = app.cursor.min(app.habits.len().saturating_sub(1));
         terminal.draw(|f| draw(f, app))?;
-        if !event::poll(Duration::from_millis(500))? {
+        let tick = if matches!(app.play, Some(Play::Animate { .. })) {
+            50
+        } else {
+            500
+        };
+        if !event::poll(Duration::from_millis(tick))? {
             continue;
         }
         let Event::Key(key) = event::read()? else {
@@ -213,22 +314,78 @@ fn habits_key(app: &mut App, code: KeyCode) -> Result<(), Box<dyn Error>> {
 }
 
 fn can_play(run: &RunView) -> bool {
-    run.steps > 0 && run.layer < run.map.len()
+    !run.closed && run.steps > 0 && run.layer < run.map.len()
+}
+
+/// Hits shown so far by an animation started at `started`, all of them once it has run out.
+fn shown_hits(fight: &Fight, started: Instant) -> usize {
+    ((started.elapsed().as_millis() / HIT_MS) as usize).min(fight.hits.len())
 }
 
 fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Box<dyn Error>> {
-    let Play::Choose(cursor) = play else {
-        if code == KeyCode::Enter {
-            app.tab = TODAY_TAB;
-            return Ok(None);
+    let cursor = match play {
+        Play::Choose(cursor) => cursor,
+        Play::Rest { .. } => {
+            if code == KeyCode::Enter {
+                app.tab = TODAY_TAB;
+                return Ok(None);
+            }
+            return Ok(Some(play));
         }
-        return Ok(Some(play));
+        Play::Fight { node, preview } => {
+            return Ok(match code {
+                KeyCode::Esc => Some(Play::Choose(node)),
+                KeyCode::Enter => {
+                    app.game.choose_node(node)?;
+                    Some(Play::Animate {
+                        preview,
+                        started: Instant::now(),
+                        hp_before: app.run.hero.hp,
+                    })
+                }
+                _ => Some(Play::Fight { node, preview }),
+            });
+        }
+        Play::Animate {
+            preview,
+            started,
+            hp_before,
+        } => {
+            if shown_hits(&preview.fight, started) < preview.fight.hits.len() {
+                // Moving the start back far enough shows every hit at once.
+                let skipped = Instant::now() - Duration::from_secs(3600);
+                return Ok(Some(Play::Animate {
+                    preview,
+                    started: if code == KeyCode::Char(' ') {
+                        skipped
+                    } else {
+                        started
+                    },
+                    hp_before,
+                }));
+            }
+            if code == KeyCode::Enter {
+                app.tab = TODAY_TAB;
+                return Ok(None);
+            }
+            return Ok(Some(Play::Animate {
+                preview,
+                started,
+                hp_before,
+            }));
+        }
     };
     let choices = app.run.map[app.run.layer].len();
     Ok(match code {
         KeyCode::Esc => None,
         KeyCode::Left | KeyCode::Char('h') => Some(Play::Choose(cursor.saturating_sub(1))),
         KeyCode::Right | KeyCode::Char('l') => Some(Play::Choose((cursor + 1).min(choices - 1))),
+        KeyCode::Enter if app.run.map[app.run.layer][cursor] == NodeKind::Fight => {
+            Some(Play::Fight {
+                node: cursor,
+                preview: app.game.preview(cursor)?,
+            })
+        }
         KeyCode::Enter => match app.game.choose_node(cursor) {
             Ok(()) => Some(Play::Rest {
                 healed: app.game.run()?.hero.hp - app.run.hero.hp,
@@ -319,12 +476,34 @@ fn draw(f: &mut Frame, app: &App) {
     if let Some(play) = &app.play {
         draw_progress(f, &app.run, tabs);
         match play {
-            Play::Choose(cursor) => draw_choose(f, &app.run, *cursor, body),
+            Play::Choose(cursor) => draw_choose(f, app, *cursor, body),
             Play::Rest { healed } => draw_rest(f, &app.run, *healed, body),
+            Play::Fight { preview, .. } => {
+                draw_fight(f, &app.run, preview, app.run.hero.hp, None, body)
+            }
+            Play::Animate {
+                preview,
+                started,
+                hp_before,
+            } => draw_fight(
+                f,
+                &app.run,
+                preview,
+                *hp_before,
+                Some(shown_hits(&preview.fight, *started)),
+                body,
+            ),
         }
         let hint: &[(&str, &str)] = match play {
             Play::Choose(_) => &[("left/right", "choose"), ("enter", "go"), ("esc", "back")],
             Play::Rest { .. } => &[("enter", "home")],
+            Play::Fight { .. } => &[("enter", "fight"), ("esc", "back")],
+            Play::Animate {
+                preview, started, ..
+            } if shown_hits(&preview.fight, *started) < preview.fight.hits.len() => {
+                &[("space", "skip")]
+            }
+            Play::Animate { .. } => &[("enter", "home")],
         };
         draw_hint(f, hint, keys);
         return;
@@ -621,7 +800,15 @@ fn draw_progress(f: &mut Frame, run: &RunView, area: Rect) {
 }
 
 fn draw_today(f: &mut Frame, run: &RunView, area: Rect) {
-    let play = if run.layer >= run.map.len() {
+    let play = if run.closed {
+        Line::from(
+            format!(
+                "   The Hero fell. A new Run opens on {}.",
+                run.closes_on.format("%a %d %b")
+            )
+            .red(),
+        )
+    } else if run.layer >= run.map.len() {
         Line::from("   The map is done for this week.".dark_gray())
     } else if run.steps == 0 {
         Line::from("   No Steps left. Come back tomorrow.".dark_gray())
@@ -698,7 +885,8 @@ fn card(f: &mut Frame, area: Rect, kind: NodeKind, body: Vec<Line<'static>>, sel
     );
 }
 
-fn draw_choose(f: &mut Frame, run: &RunView, cursor: usize, area: Rect) {
+fn draw_choose(f: &mut Frame, app: &App, cursor: usize, area: Rect) {
+    let run = &app.run;
     let [title, _, row] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
@@ -721,6 +909,29 @@ fn draw_choose(f: &mut Frame, run: &RunView, cursor: usize, area: Rect) {
                 Line::from(""),
                 Line::from(format!("heal up to {} HP", balance::REST_HEAL).green()),
             ],
+            NodeKind::Fight => match &app.previews[i] {
+                Some(p) => vec![
+                    Line::from(p.enemy.name.bold()),
+                    Line::from(
+                        p.enemy
+                            .traits
+                            .iter()
+                            .map(|t| trait_name(*t))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                            .yellow(),
+                    ),
+                    Line::from(""),
+                    if p.fight.won {
+                        Line::from(
+                            format!("you win, HP {} -> {}", run.hero.hp, p.fight.hero_hp).green(),
+                        )
+                    } else {
+                        Line::from("you would fall".red().bold())
+                    },
+                ],
+                None => vec![],
+            },
             _ => vec![Line::from(""), Line::from("not open yet".dark_gray())],
         };
         card(f, cards[i], *kind, body, i == cursor);
@@ -739,4 +950,174 @@ fn draw_rest(f: &mut Frame, run: &RunView, healed: u32, area: Rect) {
         .alignment(Alignment::Center),
         body,
     );
+}
+
+fn bar(hp: u32, max: u32, color: Color) -> Span<'static> {
+    let full = (hp as usize * BAR_WIDTH)
+        .div_ceil(max as usize)
+        .min(BAR_WIDTH);
+    format!(
+        "{}{}",
+        "\u{2588}".repeat(full),
+        "\u{2591}".repeat(BAR_WIDTH - full)
+    )
+    .fg(color)
+}
+
+fn sprite(rows: &[&'static str], color: Color) -> Vec<Line<'static>> {
+    rows.iter().map(|r| Line::from(r.fg(color))).collect()
+}
+
+fn preview_line(fight: &Fight) -> Line<'static> {
+    if fight.won {
+        Line::from(
+            format!(
+                " You win in {} turns and end at HP {}. ",
+                fight.turns, fight.hero_hp
+            )
+            .black()
+            .on_green()
+            .bold(),
+        )
+    } else {
+        Line::from(
+            format!(" You fall on turn {}. The Run would close. ", fight.turns)
+                .white()
+                .on_red()
+                .bold(),
+        )
+    }
+}
+
+/// The fight screen: the Preview before committing, or the animation from `hp_before` once `shown` hits have played.
+fn draw_fight(
+    f: &mut Frame,
+    run: &RunView,
+    preview: &Preview,
+    hp_before: u32,
+    shown: Option<usize>,
+    area: Rect,
+) {
+    let [stage, _, stats, _, bottom] = Layout::vertical([
+        Constraint::Length(6),
+        Constraint::Length(1),
+        Constraint::Length(5),
+        Constraint::Length(1),
+        Constraint::Min(0),
+    ])
+    .areas(area);
+    let [hero_a, pet_a, vs_a, enemy_a] = Layout::horizontal([
+        Constraint::Length(18),
+        Constraint::Length(10),
+        Constraint::Min(0),
+        Constraint::Length(22),
+    ])
+    .areas(stage);
+    let (enemy, fight) = (&preview.enemy, &preview.fight);
+    let last = shown.and_then(|n| n.checked_sub(1)).map(|i| fight.hits[i]);
+    let hero_hp = last.map_or(hp_before, |h| h.hero_hp);
+    let enemy_hp = last.map_or(enemy.stats.hp, |h| h.enemy_hp);
+
+    let mut hero = vec![Line::from("")];
+    hero.extend(sprite(
+        &HERO_SPRITE,
+        if hero_hp == 0 {
+            Color::DarkGray
+        } else {
+            Color::White
+        },
+    ));
+    f.render_widget(Paragraph::new(hero), hero_a);
+    let mut pet = vec![Line::from(""), Line::from("")];
+    pet.extend(sprite(&PET_SPRITE, Color::Green));
+    f.render_widget(Paragraph::new(pet), pet_a);
+    f.render_widget(
+        Paragraph::new(vec![
+            Line::from(""),
+            Line::from(""),
+            Line::from("vs".dark_gray()),
+        ])
+        .alignment(Alignment::Center),
+        vs_a,
+    );
+    let mut foe = vec![Line::from("")];
+    foe.extend(sprite(
+        &enemy_sprite(enemy.name),
+        if enemy_hp == 0 {
+            Color::DarkGray
+        } else {
+            Color::Yellow
+        },
+    ));
+    f.render_widget(Paragraph::new(foe), enemy_a);
+
+    let [hero_s, _, enemy_s] = Layout::horizontal([
+        Constraint::Length(30),
+        Constraint::Min(0),
+        Constraint::Length(44),
+    ])
+    .areas(stats);
+    f.render_widget(
+        Paragraph::new(vec![
+            Line::from("Hero".bold()),
+            Line::from(vec![
+                bar(hero_hp, run.hero.max_hp, Color::Red),
+                format!(" HP {hero_hp}/{}", run.hero.max_hp).into(),
+            ]),
+            Line::from(format!("ATK {}   DEF {}", run.hero.atk, run.hero.def).dark_gray()),
+        ]),
+        hero_s,
+    );
+    let mut foe_stats = vec![
+        Line::from(enemy.name.bold()),
+        Line::from(vec![
+            bar(enemy_hp, enemy.stats.hp, Color::Yellow),
+            format!(" HP {enemy_hp}/{}", enemy.stats.hp).into(),
+        ]),
+        Line::from(format!("ATK {}   DEF {}", enemy.stats.atk, enemy.stats.def).dark_gray()),
+    ];
+    foe_stats.extend(
+        enemy
+            .traits
+            .iter()
+            .map(|t| Line::from(trait_sentence(*t).yellow())),
+    );
+    f.render_widget(Paragraph::new(foe_stats), enemy_s);
+
+    let lines = match shown {
+        None => vec![preview_line(fight)],
+        Some(n) if n < fight.hits.len() => fight.hits[n.saturating_sub(3)..n]
+            .iter()
+            .map(|h| {
+                if !h.by_hero {
+                    return Line::from(format!("{} hits you for {}", enemy.name, h.damage).red());
+                }
+                let mut text = if h.damage == 0 {
+                    format!("Your hit glances off {}", enemy.name)
+                } else {
+                    format!("You hit {} for {}", enemy.name, h.damage)
+                };
+                if h.thorns > 0 {
+                    text.push_str(&format!("  (thorns prick you for {})", h.thorns));
+                }
+                Line::from(text)
+            })
+            .collect(),
+        Some(_) if fight.won => vec![Line::from(
+            format!(" Victory! You end at HP {}. ", fight.hero_hp)
+                .black()
+                .on_green()
+                .bold(),
+        )],
+        Some(_) => vec![Line::from(
+            format!(
+                " The Hero falls. The Run is closed until {}. ",
+                run.closes_on.format("%a %d %b")
+            )
+            .white()
+            .on_red()
+            .bold(),
+        )],
+    };
+    f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), bottom);
 }
