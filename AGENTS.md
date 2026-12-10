@@ -4,7 +4,7 @@
 
 ### Issue tracker
 
-GitHub Issues on `danisousa/habitrogue`, via `gh`. See `docs/agents/issue-tracker.md`.
+GitHub Issues on `danisousa/habitrogue-prototype`, via `gh`. See `docs/agents/issue-tracker.md`.
 
 ### Skills
 

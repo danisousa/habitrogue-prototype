@@ -1,5 +1,5 @@
 blank_issues_enabled: false
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/danisousa/habitrogue/security/policy
+    url: https://github.com/danisousa/habitrogue-prototype/security/policy
     about: Report vulnerabilities privately, never in a public issue.
