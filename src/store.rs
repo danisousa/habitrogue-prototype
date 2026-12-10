@@ -1,3 +1,5 @@
+//! Store: the SQLite schema, its migrations and the raw facts.
+
 use chrono::{DateTime, NaiveDate, Utc};
 use rusqlite::{Connection, OptionalExtension, Result};
 
@@ -25,17 +27,20 @@ const MIGRATIONS: &[&str] = &["
     );
 "];
 
+/// A Habit row with its latest Schedule key.
 pub struct StoredHabit {
     pub id: i64,
     pub name: String,
     pub schedule: String,
 }
 
+/// The raw facts in one SQLite connection.
 pub struct Store {
     conn: Connection,
 }
 
 impl Store {
+    /// Runs pending migrations on `conn`.
     pub fn open(conn: Connection) -> Result<Store> {
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
@@ -45,12 +50,14 @@ impl Store {
         Ok(Store { conn })
     }
 
+    /// The latest Game date the Game has seen, if any.
     pub fn last_seen_game_date(&self) -> Result<Option<NaiveDate>> {
         self.conn
             .query_row("SELECT game_date FROM last_seen", [], |r| r.get(0))
             .optional()
     }
 
+    /// Inserts a Habit with its first Schedule from `from`; returns its id.
     pub fn insert_habit(&self, name: &str, schedule: &str, from: NaiveDate) -> Result<i64> {
         self.conn
             .execute("INSERT INTO habits (name) VALUES (?1)", [name])?;
@@ -62,6 +69,38 @@ impl Store {
         Ok(id)
     }
 
+    /// Renames a Habit.
+    pub fn rename_habit(&self, habit_id: i64, name: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE habits SET name = ?2 WHERE id = ?1",
+            (habit_id, name),
+        )?;
+        Ok(())
+    }
+
+    /// Sets a Habit's Schedule from `from`, replacing one already set for that Game date.
+    pub fn set_schedule(&self, habit_id: i64, from: NaiveDate, schedule: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO habit_schedules (habit_id, from_game_date, schedule) VALUES (?1, ?2, ?3)
+             ON CONFLICT (habit_id, from_game_date) DO UPDATE SET schedule = excluded.schedule",
+            (habit_id, from, schedule),
+        )?;
+        Ok(())
+    }
+
+    /// Deletes a Habit with its Schedule history and marks.
+    pub fn delete_habit(&mut self, habit_id: i64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM habit_marks WHERE habit_id = ?1", [habit_id])?;
+        tx.execute(
+            "DELETE FROM habit_schedules WHERE habit_id = ?1",
+            [habit_id],
+        )?;
+        tx.execute("DELETE FROM habits WHERE id = ?1", [habit_id])?;
+        tx.commit()
+    }
+
+    /// All Habits in creation order.
     pub fn habits(&self) -> Result<Vec<StoredHabit>> {
         let mut stmt = self.conn.prepare(
             "SELECT h.id, h.name, s.schedule FROM habits h
@@ -79,6 +118,7 @@ impl Store {
         .collect()
     }
 
+    /// Records a mark, ignoring one already recorded for the same Game date.
     pub fn insert_mark(
         &self,
         habit_id: i64,
@@ -93,14 +133,24 @@ impl Store {
         Ok(())
     }
 
-    pub fn is_marked(&self, habit_id: i64, counts_for: NaiveDate) -> Result<bool> {
-        self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM habit_marks WHERE habit_id = ?1 AND counts_for = ?2)",
-            (habit_id, counts_for),
-            |r| r.get(0),
-        )
+    /// The Game dates a Habit is marked for.
+    pub fn marks(&self, habit_id: i64) -> Result<Vec<NaiveDate>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT counts_for FROM habit_marks WHERE habit_id = ?1")?;
+        stmt.query_map([habit_id], |r| r.get(0))?.collect()
     }
 
+    /// A Habit's Schedule history as `(from, key)`, oldest first.
+    pub fn schedules(&self, habit_id: i64) -> Result<Vec<(NaiveDate, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT from_game_date, schedule FROM habit_schedules WHERE habit_id = ?1 ORDER BY from_game_date",
+        )?;
+        stmt.query_map([habit_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
+    }
+
+    /// Stores the latest Game date seen.
     pub fn set_last_seen_game_date(&self, date: NaiveDate) -> Result<()> {
         self.conn.execute(
             "INSERT INTO last_seen (id, game_date) VALUES (1, ?1)
