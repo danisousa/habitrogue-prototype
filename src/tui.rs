@@ -241,7 +241,12 @@ pub fn run(mut game: Game) -> Result<(), Box<dyn Error>> {
 fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<(), Box<dyn Error>> {
     loop {
         app.habits = app.game.habits()?;
-        app.run = app.game.run()?;
+        let run = app.game.run()?;
+        // A screen opened on a Run that has since closed points at Nodes and Items it no longer has.
+        if run.opened_on != app.run.opened_on {
+            app.play = None;
+        }
+        app.run = run;
         app.freezes = app.game.freezes()?;
         app.previews = match app.run.map.get(app.run.layer) {
             Some(layer) => (0..layer.len())
@@ -378,9 +383,15 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
                     cursor: (cursor + 1).min(choices.len() - 1),
                 }),
                 KeyCode::Enter => {
-                    let choice = choices[cursor];
+                    let Some(&choice) = choices.get(cursor) else {
+                        return Ok(Some(Play::Rest { node, cursor: 0 }));
+                    };
                     match app.game.choose_rest(node, choice) {
-                        Err(habitrogue::Error::NoStep) => return Ok(Some(play)),
+                        Err(
+                            habitrogue::Error::NoStep
+                            | habitrogue::Error::NotPlayable
+                            | habitrogue::Error::AlreadyUpgraded,
+                        ) => return Ok(Some(Play::Rest { node, cursor: 0 })),
                         result => result?,
                     }
                     Some(Play::Rested(match choice {
@@ -429,6 +440,10 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
                             cursor,
                             notice: Some(e.to_string()),
                         })
+                    }
+                    Err(habitrogue::Error::NoReward) => {
+                        app.tab = TODAY_TAB;
+                        None
                     }
                     Err(e) => return Err(e.into()),
                 },
@@ -1204,7 +1219,7 @@ fn draw_cards(
     let [title_a, _, row, _, notice_a] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
-        Constraint::Length(9),
+        Constraint::Length(11),
         Constraint::Length(1),
         Constraint::Min(0),
     ])
@@ -1249,7 +1264,12 @@ fn draw_rest(f: &mut Frame, run: &RunView, cursor: usize, area: Rect) {
                 let plus = run.items[at].upgraded().unwrap();
                 let body = vec![
                     Line::from(plus.name().bold()),
-                    Line::from(item_effect(plus).dark_gray()),
+                    Line::from(
+                        item_effect(plus)
+                            .trim_start_matches("Item: ")
+                            .to_string()
+                            .dark_gray(),
+                    ),
                 ];
                 (("Upgrade", ACCENT), body)
             }
@@ -1288,8 +1308,12 @@ fn draw_reward(f: &mut Frame, app: &App, cursor: usize, notice: Option<&str>, ar
             Reward::Item(item) => {
                 let body = vec![
                     Line::from(item.name().bold()),
-                    Line::from(item_effect(*item).dark_gray()),
-                    Line::from(""),
+                    Line::from(
+                        item_effect(*item)
+                            .trim_start_matches("Item: ")
+                            .to_string()
+                            .dark_gray(),
+                    ),
                     Line::from(
                         format!("Items {}/{}", app.run.items.len(), balance::ITEM_SLOTS)
                             .dark_gray(),

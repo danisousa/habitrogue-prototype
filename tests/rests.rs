@@ -124,3 +124,13 @@ fn earn(game: &mut Game, habits: usize) {
         game.mark_habit_done(habit, date("2025-03-03")).unwrap();
     }
 }
+
+#[test]
+fn upgrading_an_item_the_hero_does_not_hold_is_refused() {
+    let (mut game, _clock, nodes) = open_with_route(&[NodeKind::Rest]);
+
+    let refused = game.choose_rest(nodes[0], RestChoice::Upgrade(0));
+
+    assert!(matches!(refused, Err(Error::AlreadyUpgraded)));
+    assert_eq!(game.run().unwrap().layer, 0);
+}

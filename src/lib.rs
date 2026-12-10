@@ -40,7 +40,7 @@ pub enum Error {
     NoConsumable,
     /// A reward command while the Hero is not standing at a fight it won, or after its reward was picked.
     NoReward,
-    /// A rest upgrade of an Item that is already "+".
+    /// A rest upgrade of an Item that is already "+", or that the Hero does not hold.
     AlreadyUpgraded,
     /// The SQLite store failed.
     Store(rusqlite::Error),
@@ -442,7 +442,7 @@ impl Game {
         if run::map(run.seed)[layer][node] == NodeKind::Rest {
             return Err(Error::NotPlayable);
         }
-        self.play(node, &[], None)
+        self.play(&run, node, &[], None)
     }
 
     /// Rests at the `node`th Node of the next layer, spending a Step; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is not a rest, or with [`Error::AlreadyUpgraded`].
@@ -455,13 +455,13 @@ impl Game {
         let upgrade = match choice {
             RestChoice::Heal => None,
             RestChoice::Upgrade(at) => {
-                if state.items[at].upgraded().is_none() {
+                if state.items.get(at).is_none_or(|i| i.upgraded().is_none()) {
                     return Err(Error::AlreadyUpgraded);
                 }
                 Some(at)
             }
         };
-        self.play(node, &[], upgrade)
+        self.play(&run, node, &[], upgrade)
     }
 
     /// Commits the fight at the `node`th Node of the next layer, spending a Step and the `consumables`; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is not a fight, or with [`Error::NoConsumable`].
@@ -484,22 +484,24 @@ impl Game {
         {
             return Err(Error::NoConsumable);
         }
-        self.play(node, consumables, None)
+        self.play(&run, node, consumables, None)
     }
 
+    /// Records a play in `run`, the Run the caller validated against.
     fn play(
         &mut self,
+        run: &store::StoredRun,
         node: usize,
         consumables: &[fight::Consumable],
         upgrade: Option<usize>,
     ) -> Result<()> {
-        let run = self.open_run()?;
         let today = self.today()?;
         let plays = self.store.plays(run.id)?;
-        if self.state(&run)?.hp == 0 {
+        // The Run may have closed on Monday 04:00 since the caller opened it.
+        if today >= run.closes_on || self.state(run)?.hp == 0 {
             return Err(Error::RunClosed);
         }
-        if steps_left(&run, &plays, today) == 0 {
+        if steps_left(run, &plays, today) == 0 {
             return Err(Error::NoStep);
         }
         if run::map(run.seed)[plays.len()][node] == NodeKind::Event {
@@ -560,31 +562,21 @@ impl Game {
     pub fn rewards(&mut self) -> Result<Vec<Reward>> {
         let run = self.open_run()?;
         let state = self.state(&run)?;
-        let Some(layer) = state.played.len().checked_sub(1) else {
-            return Err(Error::NoReward);
-        };
-        let node = state.played[layer].node;
-        if run::map(run.seed)[layer][node] != NodeKind::Fight || state.hp == 0 {
-            return Err(Error::NoReward);
-        }
-        if state.rewarded.contains(&layer) {
-            return Err(Error::NoReward);
-        }
-        Ok(run::rewards(run.seed, layer, node))
+        Ok(offered(&run, &state)?.1)
     }
 
     /// Takes the `reward`th reward of the fight the Hero just won; fails with [`Error::NoReward`], [`Error::SlotsFull`] or [`Error::FreezeCap`].
     pub fn pick_reward(&mut self, reward: usize) -> Result<()> {
-        let reward = self.rewards()?[reward];
         let run = self.open_run()?;
         let state = self.state(&run)?;
+        let (layer, rewards) = offered(&run, &state)?;
+        let reward = rewards[reward];
         if matches!(reward, Reward::Item(_)) && state.items.len() >= balance::ITEM_SLOTS {
             return Err(Error::SlotsFull);
         }
         if reward == Reward::Freeze && self.store.freezes()? >= balance::FREEZE_CAP {
             return Err(Error::FreezeCap);
         }
-        let layer = state.played.len() - 1;
         let recorded_at = self.clock.now().to_utc();
         Ok(self
             .store
@@ -816,6 +808,21 @@ struct RunState {
     bought: Vec<(usize, usize)>,
     /// Layers whose fight reward was picked.
     rewarded: Vec<usize>,
+}
+
+/// The layer of the fight the Hero just won in `run` with its rewards, while none is picked; fails with [`Error::NoReward`].
+fn offered(run: &store::StoredRun, state: &RunState) -> Result<(usize, Vec<Reward>)> {
+    let Some(layer) = state.played.len().checked_sub(1) else {
+        return Err(Error::NoReward);
+    };
+    let node = state.played[layer].node;
+    if run::map(run.seed)[layer][node] != NodeKind::Fight
+        || state.hp == 0
+        || state.rewarded.contains(&layer)
+    {
+        return Err(Error::NoReward);
+    }
+    Ok((layer, run::rewards(run.seed, layer, node)))
 }
 
 fn steps_left(run: &store::StoredRun, plays: &[(usize, NaiveDate)], today: NaiveDate) -> u32 {
