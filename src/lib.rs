@@ -3,6 +3,7 @@
 pub mod balance;
 mod calendar;
 mod ledger;
+mod run;
 mod store;
 
 use chrono::{DateTime, FixedOffset, NaiveDate, TimeDelta, Weekday, WeekdaySet};
@@ -22,6 +23,10 @@ pub enum Error {
     NotRepairable,
     /// A repair while holding no Freeze.
     NoFreeze,
+    /// A Node chosen with no Step left.
+    NoStep,
+    /// A Node of a type that cannot be played yet.
+    NotPlayable,
     /// The SQLite store failed.
     Store(rusqlite::Error),
 }
@@ -34,6 +39,8 @@ impl std::fmt::Display for Error {
             Error::FreezeCap => write!(f, "already holding the most Freezes"),
             Error::NotRepairable => write!(f, "the Streak cannot be repaired"),
             Error::NoFreeze => write!(f, "no Freeze left"),
+            Error::NoStep => write!(f, "no Step left"),
+            Error::NotPlayable => write!(f, "this Node cannot be played yet"),
             Error::Store(e) => e.fmt(f),
         }
     }
@@ -125,20 +132,44 @@ pub struct HabitDay {
     pub done: bool,
 }
 
-/// The open Run as the header shows it.
+/// The type of a Node, visible on the map from the Run's first day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeKind {
+    Fight,
+    Event,
+    Shop,
+    Rest,
+    Boss,
+}
+
+/// The Hero's current stats in the open Run.
+pub struct Hero {
+    pub hp: u32,
+    pub max_hp: u32,
+    pub atk: u32,
+    pub def: u32,
+}
+
+/// The open Run as the header, Play and the Run tab show it.
 pub struct RunView {
     pub opened_on: NaiveDate,
     /// The Game date whose 04:00 closes the Run, always a Monday.
     pub closes_on: NaiveDate,
     /// The Gold earned into this Run.
     pub gold: u32,
+    /// The map's layers in order: six layers of choices, then the Boss alone.
+    pub map: Vec<Vec<NodeKind>>,
+    /// Steps banked and not yet spent.
+    pub steps: u32,
+    /// Layers passed, which is the index of the next layer to choose from.
+    pub layer: usize,
+    pub hero: Hero,
 }
 
 /// The Game core over one SQLite store.
 pub struct Game {
     store: Store,
     clock: Box<dyn Clock>,
-    #[expect(dead_code, reason = "first read by the Run engine in #36")]
     seeds: Box<dyn SeedSource>,
 }
 
@@ -263,11 +294,39 @@ impl Game {
     /// The open Run, opening the current week's Run if the last one has closed.
     pub fn run(&mut self) -> Result<RunView> {
         let run = self.open_run()?;
+        let today = self.today()?;
+        let plays = self.store.plays(run.id)?;
+        let map = run::map(run.seed);
+        let played: Vec<usize> = plays.iter().map(|(node, _)| *node).collect();
         Ok(RunView {
+            steps: steps_left(&run, &plays, today),
+            layer: plays.len(),
+            hero: Hero {
+                hp: run::hero_hp(&map, &played),
+                max_hp: balance::HERO_HP,
+                atk: balance::HERO_ATK,
+                def: balance::HERO_DEF,
+            },
             opened_on: run.opened_on,
             closes_on: run.closes_on,
             gold: self.store.gold(run.id)?,
+            map,
         })
+    }
+
+    /// Plays the `node`th Node of the next layer, spending a Step; fails with [`Error::NoStep`] or [`Error::NotPlayable`].
+    pub fn choose_node(&mut self, node: usize) -> Result<()> {
+        let run = self.open_run()?;
+        let today = self.today()?;
+        let plays = self.store.plays(run.id)?;
+        if steps_left(&run, &plays, today) == 0 {
+            return Err(Error::NoStep);
+        }
+        if run::map(run.seed)[plays.len()][node] != NodeKind::Rest {
+            return Err(Error::NotPlayable);
+        }
+        let recorded_at = self.clock.now().to_utc();
+        Ok(self.store.insert_play(run.id, node, today, recorded_at)?)
     }
 
     /// Buys a Freeze with the open Run's Gold; fails with [`Error::FreezeCap`] at the cap or [`Error::NotEnoughGold`].
@@ -316,11 +375,13 @@ impl Game {
             None => today,
         };
         let closes_on = calendar::next_monday(today);
-        let id = self.store.insert_run(opened_on, closes_on)?;
+        let seed = self.seeds.next_seed();
+        let id = self.store.insert_run(opened_on, closes_on, seed)?;
         Ok(store::StoredRun {
             id,
             opened_on,
             closes_on,
+            seed,
         })
     }
 
@@ -376,4 +437,9 @@ impl Game {
         }
         Ok(())
     }
+}
+
+fn steps_left(run: &store::StoredRun, plays: &[(usize, NaiveDate)], today: NaiveDate) -> u32 {
+    let played_on: Vec<NaiveDate> = plays.iter().map(|(_, on)| *on).collect();
+    run::steps(run.opened_on, today, &played_on)
 }

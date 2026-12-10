@@ -47,6 +47,16 @@ pub fn open(conn: Connection, clock: &FakeClock) -> Game {
 }
 
 pub fn open_at(at: &str) -> (Game, FakeClock) {
+    open_with_seed(at, 42)
+}
+
+pub fn open_with_seed(at: &str, seed: u64) -> (Game, FakeClock) {
     let clock = clock_at(at);
-    (open(Connection::open_in_memory().unwrap(), &clock), clock)
+    let game = Game::open(
+        Connection::open_in_memory().unwrap(),
+        Box::new(clock.clone()),
+        Box::new(FixedSeed(seed)),
+    )
+    .unwrap();
+    (game, clock)
 }

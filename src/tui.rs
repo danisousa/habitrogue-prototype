@@ -1,10 +1,10 @@
-//! TUI: tabs, the Habits screen and the add/edit wizard over the Game core.
+//! TUI: tabs, the Habits screen, the add/edit wizard and the Play flow over the Game core.
 
 use std::error::Error;
 use std::time::Duration;
 
 use chrono::{Datelike, Weekday, WeekdaySet};
-use habitrogue::{Game, HabitId, HabitRow, Schedule, balance};
+use habitrogue::{Game, HabitId, HabitRow, NodeKind, RunView, Schedule, balance};
 use ratatui::{
     DefaultTerminal, Frame,
     crossterm::event::{self, Event, KeyCode, KeyEventKind},
@@ -16,7 +16,9 @@ use ratatui::{
 };
 
 const TABS: [&str; 5] = ["Today", "Habits", "Run", "Pet", "Unlocks"];
+const TODAY_TAB: usize = 0;
 const HABITS_TAB: usize = 1;
+const RUN_TAB: usize = 2;
 const WINDOW: usize = 8;
 const ACCENT: Color = Color::Cyan;
 const ASCII_BORDER: border::Set = border::Set {
@@ -81,6 +83,11 @@ impl Wizard {
     }
 }
 
+enum Play {
+    Choose(usize),
+    Rest { healed: u32 },
+}
+
 struct App {
     game: Game,
     tab: usize,
@@ -89,12 +96,14 @@ struct App {
     wizard: Option<Wizard>,
     confirm_delete: bool,
     habits: Vec<HabitRow>,
-    gold: u32,
+    run: RunView,
     freezes: u32,
+    play: Option<Play>,
 }
 
 /// Runs the TUI until the player quits; fails on a terminal or Game error.
-pub fn run(game: Game) -> Result<(), Box<dyn Error>> {
+pub fn run(mut game: Game) -> Result<(), Box<dyn Error>> {
+    let run = game.run()?;
     let mut app = App {
         game,
         tab: 0,
@@ -103,8 +112,9 @@ pub fn run(game: Game) -> Result<(), Box<dyn Error>> {
         wizard: None,
         confirm_delete: false,
         habits: vec![],
-        gold: 0,
+        run,
         freezes: 0,
+        play: None,
     };
     let mut terminal = ratatui::init();
     let result = event_loop(&mut terminal, &mut app);
@@ -115,7 +125,7 @@ pub fn run(game: Game) -> Result<(), Box<dyn Error>> {
 fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<(), Box<dyn Error>> {
     loop {
         app.habits = app.game.habits()?;
-        app.gold = app.game.run()?.gold;
+        app.run = app.game.run()?;
         app.freezes = app.game.freezes()?;
         app.cursor = app.cursor.min(app.habits.len().saturating_sub(1));
         terminal.draw(|f| draw(f, app))?;
@@ -139,6 +149,10 @@ fn handle_key(app: &mut App, code: KeyCode) -> Result<bool, Box<dyn Error>> {
         app.wizard = wizard_key(app, wizard, code)?;
         return Ok(true);
     }
+    if let Some(play) = app.play.take() {
+        app.play = play_key(app, play, code)?;
+        return Ok(true);
+    }
     if app.confirm_delete {
         app.confirm_delete = false;
         if code == KeyCode::Char('y')
@@ -153,6 +167,9 @@ fn handle_key(app: &mut App, code: KeyCode) -> Result<bool, Box<dyn Error>> {
         KeyCode::Tab => app.tab = (app.tab + 1) % TABS.len(),
         KeyCode::BackTab => app.tab = (app.tab + TABS.len() - 1) % TABS.len(),
         KeyCode::Char(c @ '1'..='5') => app.tab = c as usize - '1' as usize,
+        KeyCode::Char('p') if [TODAY_TAB, RUN_TAB].contains(&app.tab) && can_play(&app.run) => {
+            app.play = Some(Play::Choose(0))
+        }
         _ if app.tab == HABITS_TAB => habits_key(app, code)?,
         _ => {}
     }
@@ -193,6 +210,34 @@ fn habits_key(app: &mut App, code: KeyCode) -> Result<(), Box<dyn Error>> {
         _ => {}
     }
     Ok(())
+}
+
+fn can_play(run: &RunView) -> bool {
+    run.steps > 0 && run.layer < run.map.len()
+}
+
+fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Box<dyn Error>> {
+    let Play::Choose(cursor) = play else {
+        if code == KeyCode::Enter {
+            app.tab = TODAY_TAB;
+            return Ok(None);
+        }
+        return Ok(Some(play));
+    };
+    let choices = app.run.map[app.run.layer].len();
+    Ok(match code {
+        KeyCode::Esc => None,
+        KeyCode::Left | KeyCode::Char('h') => Some(Play::Choose(cursor.saturating_sub(1))),
+        KeyCode::Right | KeyCode::Char('l') => Some(Play::Choose((cursor + 1).min(choices - 1))),
+        KeyCode::Enter => match app.game.choose_node(cursor) {
+            Ok(()) => Some(Play::Rest {
+                healed: app.game.run()?.hero.hp - app.run.hero.hp,
+            }),
+            Err(habitrogue::Error::NotPlayable | habitrogue::Error::NoStep) => Some(play),
+            Err(e) => return Err(e.into()),
+        },
+        _ => Some(play),
+    })
 }
 
 fn wizard_key(
@@ -268,12 +313,28 @@ fn draw(f: &mut Frame, app: &App) {
         Constraint::Length(1),
     ])
     .areas(f.area());
-    draw_tabs(f, app, tabs);
     let body = Layout::horizontal([Constraint::Max(80)])
         .flex(Flex::Center)
         .areas::<1>(body)[0];
-    if app.tab == HABITS_TAB {
-        draw_habits(f, app, body);
+    if let Some(play) = &app.play {
+        draw_progress(f, &app.run, tabs);
+        match play {
+            Play::Choose(cursor) => draw_choose(f, &app.run, *cursor, body),
+            Play::Rest { healed } => draw_rest(f, &app.run, *healed, body),
+        }
+        let hint: &[(&str, &str)] = match play {
+            Play::Choose(_) => &[("left/right", "choose"), ("enter", "go"), ("esc", "back")],
+            Play::Rest { .. } => &[("enter", "home")],
+        };
+        draw_hint(f, hint, keys);
+        return;
+    }
+    draw_tabs(f, app, tabs);
+    match app.tab {
+        TODAY_TAB => draw_today(f, &app.run, body),
+        HABITS_TAB => draw_habits(f, app, body),
+        RUN_TAB => draw_run(f, &app.run, body),
+        _ => {}
     }
     if let Some(wizard) = &app.wizard {
         draw_wizard(f, wizard, body);
@@ -303,6 +364,9 @@ fn draw(f: &mut Frame, app: &App) {
             ("f", "buy freeze"),
             ("r", "repair"),
         ],
+        (None, TODAY_TAB | RUN_TAB) if can_play(&app.run) => {
+            &[("tab", "sections"), ("p", "play"), ("q", "quit")]
+        }
         (None, _) => &[("tab", "sections"), ("q", "quit")],
     };
     draw_hint(f, hint, keys);
@@ -329,7 +393,9 @@ fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(
         Paragraph::new(Line::from(vec![
             "Gold ".dark_gray(),
-            app.gold.to_string().yellow().bold(),
+            app.run.gold.to_string().yellow().bold(),
+            "   HP ".dark_gray(),
+            hp(&app.run).red().bold(),
             " ".into(),
         ]))
         .alignment(Alignment::Right),
@@ -517,5 +583,160 @@ fn draw_hint(f: &mut Frame, pairs: &[(&str, &str)], area: Rect) {
     f.render_widget(
         Paragraph::new(Line::from(spans)).alignment(Alignment::Center),
         area,
+    );
+}
+
+fn hp(run: &RunView) -> String {
+    format!("{}/{}", run.hero.hp, run.hero.max_hp)
+}
+
+fn node_info(kind: NodeKind) -> (&'static str, Color) {
+    match kind {
+        NodeKind::Fight => ("Fight", Color::Red),
+        NodeKind::Event => ("Event", Color::Yellow),
+        NodeKind::Shop => ("Shop", Color::Green),
+        NodeKind::Rest => ("Rest", Color::Blue),
+        NodeKind::Boss => ("Boss", Color::Magenta),
+    }
+}
+
+fn draw_progress(f: &mut Frame, run: &RunView, area: Rect) {
+    let mut spans = vec![];
+    for layer in 0..run.map.len() - 1 {
+        spans.push(if layer < run.layer {
+            "[x]".green()
+        } else {
+            "[ ]".dark_gray()
+        });
+        spans.push("-".dark_gray());
+    }
+    spans.push("Boss".magenta().bold());
+    spans.push(format!("   Steps {}", run.steps).dark_gray());
+    spans.push("   HP ".dark_gray());
+    spans.push(hp(run).red().bold());
+    f.render_widget(
+        Paragraph::new(Line::from(spans)).alignment(Alignment::Center),
+        area,
+    );
+}
+
+fn draw_today(f: &mut Frame, run: &RunView, area: Rect) {
+    let play = if run.layer >= run.map.len() {
+        Line::from("   The map is done for this week.".dark_gray())
+    } else if run.steps == 0 {
+        Line::from("   No Steps left. Come back tomorrow.".dark_gray())
+    } else {
+        Line::from(vec![
+            "   ".into(),
+            " Play ".black().bg(ACCENT).bold(),
+            format!("   {} Steps", run.steps).dark_gray(),
+        ])
+    };
+    f.render_widget(
+        Paragraph::new(vec![Line::from("Today".bold()), Line::from(""), play]),
+        area,
+    );
+}
+
+fn draw_run(f: &mut Frame, run: &RunView, area: Rect) {
+    let mut lines = vec![
+        Line::from(vec![
+            "Run".bold(),
+            format!("   until {}", run.closes_on.format("%a %d %b")).dark_gray(),
+        ]),
+        Line::from(""),
+    ];
+    for (layer, nodes) in run.map.iter().enumerate().rev() {
+        let mut spans = vec![if layer == run.map.len() - 1 {
+            "  B  ".magenta()
+        } else {
+            format!("  {}  ", layer + 1).dark_gray()
+        }];
+        for kind in nodes {
+            let (name, color) = node_info(*kind);
+            let label = format!("{name:<9}");
+            spans.push(if layer < run.layer {
+                label.dark_gray()
+            } else {
+                label.fg(color)
+            });
+        }
+        if layer == run.layer {
+            spans.push("<- Hero".fg(ACCENT).bold());
+        }
+        lines.push(Line::from(spans));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(
+        format!(
+            "  Hero   HP {}   ATK {}   DEF {}",
+            hp(run),
+            run.hero.atk,
+            run.hero.def
+        )
+        .bold(),
+    ));
+    f.render_widget(Paragraph::new(lines), area);
+}
+
+fn card(f: &mut Frame, area: Rect, kind: NodeKind, body: Vec<Line<'static>>, selected: bool) {
+    let (name, color) = node_info(kind);
+    let border = if selected {
+        Style::new().fg(ACCENT).bold()
+    } else {
+        Style::new().dark_gray()
+    };
+    let mut lines = vec![Line::from(name.fg(color).bold()), Line::from("")];
+    lines.extend(body);
+    f.render_widget(
+        Paragraph::new(lines).alignment(Alignment::Center).block(
+            Block::bordered()
+                .border_set(ASCII_BORDER)
+                .border_style(border),
+        ),
+        area,
+    );
+}
+
+fn draw_choose(f: &mut Frame, run: &RunView, cursor: usize, area: Rect) {
+    let [title, _, row] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(9),
+    ])
+    .areas(area);
+    f.render_widget(
+        Paragraph::new("Which way?".bold()).alignment(Alignment::Center),
+        title,
+    );
+    let nodes = &run.map[run.layer];
+    let cards = Layout::horizontal(vec![Constraint::Length(22); nodes.len()])
+        .flex(Flex::Center)
+        .spacing(2)
+        .split(row);
+    for (i, kind) in nodes.iter().enumerate() {
+        let body = match kind {
+            NodeKind::Rest => vec![
+                Line::from("catch your breath"),
+                Line::from(""),
+                Line::from(format!("heal up to {} HP", balance::REST_HEAL).green()),
+            ],
+            _ => vec![Line::from(""), Line::from("not open yet".dark_gray())],
+        };
+        card(f, cards[i], *kind, body, i == cursor);
+    }
+}
+
+fn draw_rest(f: &mut Frame, run: &RunView, healed: u32, area: Rect) {
+    let [_, body] = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(area);
+    f.render_widget(
+        Paragraph::new(vec![
+            Line::from("A quiet camp.".bold()),
+            Line::from(""),
+            Line::from(format!("You rest. +{healed} HP").green()),
+            Line::from(format!("HP {}", hp(run)).dark_gray()),
+        ])
+        .alignment(Alignment::Center),
+        body,
     );
 }
