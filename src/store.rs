@@ -110,12 +110,14 @@ pub struct Store {
 }
 
 impl Store {
-    /// Runs pending migrations on `conn`.
-    pub fn open(conn: Connection) -> Result<Store> {
+    /// Runs pending migrations on `conn`, each with its `user_version` bump in one transaction.
+    pub fn open(mut conn: Connection) -> Result<Store> {
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
-            conn.execute_batch(sql)?;
-            conn.pragma_update(None, "user_version", i as i64 + 1)?;
+            let tx = conn.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", i as i64 + 1)?;
+            tx.commit()?;
         }
         Ok(Store { conn })
     }
