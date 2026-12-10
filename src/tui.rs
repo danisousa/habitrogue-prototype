@@ -325,6 +325,10 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<(), Box<d
         }
         app.run = run;
         app.freezes = app.game.freezes()?;
+        // Freezes spent at 04:00 change which options an open event allows.
+        if let Some(Play::Event { node, event, .. }) = &mut app.play {
+            *event = app.game.event(*node)?;
+        }
         app.previews = match app.run.map.get(app.run.layer) {
             Some(layer) => (0..layer.len())
                 .map(|n| app.game.preview(n, &[]).ok())

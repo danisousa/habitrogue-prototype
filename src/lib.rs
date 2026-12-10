@@ -652,7 +652,12 @@ impl Game {
     /// The event at the `node`th Node of the next layer with the exact outcome of each option now; fails with [`Error::NotPlayable`] if it is not an event.
     pub fn event(&mut self, node: usize) -> Result<Event> {
         let run = self.open_run()?;
-        let state = self.state(&run)?;
+        self.event_in(&run, node)
+    }
+
+    /// The event at the `node`th Node of the next layer of `run`, the Run the caller validates against.
+    fn event_in(&self, run: &store::StoredRun, node: usize) -> Result<Event> {
+        let state = self.state(run)?;
         let layer = state.played.len();
         if run::map(run.seed)[layer][node] != NodeKind::Event {
             return Err(Error::NotPlayable);
@@ -678,8 +683,8 @@ impl Game {
 
     /// Takes the `option`th option of the event at the `node`th Node of the next layer, spending a Step; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is not an event, or with [`Error::NoConsumable`], [`Error::NotEnoughHp`], [`Error::SlotsFull`] or [`Error::FreezeCap`] when the option is unavailable.
     pub fn choose_event(&mut self, node: usize, option: usize) -> Result<()> {
-        let event = self.event(node)?;
         let run = self.open_run()?;
+        let event = self.event_in(&run, node)?;
         let freezes = self.store.freezes()?;
         if let Some(e) = refusal(&self.state(&run)?, freezes, &event.options[option].outcome) {
             return Err(e);
