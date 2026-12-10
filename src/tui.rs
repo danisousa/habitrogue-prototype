@@ -1352,20 +1352,20 @@ fn draw_progress(f: &mut Frame, run: &RunView, area: Rect) {
         });
         spans.push("-".dark_gray());
     }
-    spans.push(
-        format!(
-            "Boss {} ({})",
-            run.boss.name,
-            traits_label(&run.boss.traits)
-        )
-        .magenta()
-        .bold(),
-    );
+    spans.push("Boss".magenta().bold());
     spans.push(format!("   Steps {}", run.steps).dark_gray());
     spans.push("   HP ".dark_gray());
     spans.push(hp(run).red().bold());
+    let boss = Line::from(
+        format!(
+            "Boss: {} ({})",
+            run.boss.name,
+            traits_label(&run.boss.traits)
+        )
+        .magenta(),
+    );
     f.render_widget(
-        Paragraph::new(Line::from(spans)).alignment(Alignment::Center),
+        Paragraph::new(vec![Line::from(spans), boss]).alignment(Alignment::Center),
         area,
     );
 }
@@ -1825,7 +1825,8 @@ fn draw_fight(
     let [stage, _, stats, _, bottom] = Layout::vertical([
         Constraint::Length(6),
         Constraint::Length(1),
-        Constraint::Length(5),
+        // Name, HP and ATK/DEF, then one line per Trait, up to the Boss's three.
+        Constraint::Length(6),
         Constraint::Length(1),
         Constraint::Min(0),
     ])

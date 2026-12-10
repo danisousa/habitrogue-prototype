@@ -28,7 +28,7 @@ pub enum Error {
     NoStep,
     /// A Node of a type that cannot be played yet.
     NotPlayable,
-    /// A Node chosen after the Hero fell, which closes the Run until the next Monday.
+    /// A Node chosen after the Hero fell, which closes the Run until the next Monday, or after the Boss, which ends the map.
     RunClosed,
     /// A shop command while the Hero is not standing at a shop.
     NotAtShop,
@@ -642,7 +642,7 @@ impl Game {
     /// Plays the `node`th Node of the next layer, spending a Step; fails with [`Error::RunClosed`], [`Error::NoStep`] or [`Error::NotPlayable`], which a rest or an event also gets.
     pub fn choose_node(&mut self, node: usize) -> Result<()> {
         let run = self.open_run()?;
-        let layer = self.state(&run)?.played.len();
+        let layer = self.playable(&run)?.played.len();
         if matches!(
             run::map(run.seed)[layer][node],
             NodeKind::Rest | NodeKind::Event
@@ -652,7 +652,7 @@ impl Game {
         self.play(&run, node, &[], None, None)
     }
 
-    /// The event at the `node`th Node of the next layer with the exact outcome of each option now; fails with [`Error::NotPlayable`] if it is not an event.
+    /// The event at the `node`th Node of the next layer with the exact outcome of each option now; fails with [`Error::RunClosed`], or [`Error::NotPlayable`] if it is not an event.
     pub fn event(&mut self, node: usize) -> Result<Event> {
         let run = self.open_run()?;
         self.event_in(&run, node)
@@ -660,7 +660,7 @@ impl Game {
 
     /// The event at the `node`th Node of the next layer of `run`, the Run the caller validates against.
     fn event_in(&self, run: &store::StoredRun, node: usize) -> Result<Event> {
-        let state = self.state(run)?;
+        let state = self.playable(run)?;
         let layer = state.played.len();
         if run::map(run.seed)[layer][node] != NodeKind::Event {
             return Err(Error::NotPlayable);
@@ -704,7 +704,7 @@ impl Game {
     /// Rests at the `node`th Node of the next layer, spending a Step; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is not a rest, or with [`Error::AlreadyUpgraded`].
     pub fn choose_rest(&mut self, node: usize, choice: RestChoice) -> Result<()> {
         let run = self.open_run()?;
-        let state = self.state(&run)?;
+        let state = self.playable(&run)?;
         if run::map(run.seed)[state.played.len()][node] != NodeKind::Rest {
             return Err(Error::NotPlayable);
         }
@@ -723,7 +723,7 @@ impl Game {
     /// Commits the fight or Boss at the `node`th Node of the next layer, spending a Step and the `consumables`; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is neither, or with [`Error::NoConsumable`].
     pub fn choose_fight(&mut self, node: usize, consumables: &[fight::Consumable]) -> Result<()> {
         let run = self.open_run()?;
-        let state = self.state(&run)?;
+        let state = self.playable(&run)?;
         if !matches!(
             run::map(run.seed)[state.played.len()][node],
             NodeKind::Fight | NodeKind::Boss
@@ -769,7 +769,7 @@ impl Game {
             .iter()
             .map(|c| Goods::Consumable(*c).key())
             .collect();
-        self.store.insert_play(
+        Ok(self.store.insert_play(
             run.id,
             plays.len(),
             node,
@@ -778,18 +778,13 @@ impl Game {
             event,
             today,
             recorded_at,
-        )?;
-        // Falling closes the Run at once, so it pays now rather than on Monday.
-        if self.state(run)?.hp == 0 {
-            self.pay_essence(run)?;
-        }
-        Ok(())
+        )?)
     }
 
-    /// The Preview of the `node`th Node of the next layer with the `consumables` toggled on; fails with [`Error::NotPlayable`] if it is neither a fight nor the Boss.
+    /// The Preview of the `node`th Node of the next layer with the `consumables` toggled on; fails with [`Error::RunClosed`], or [`Error::NotPlayable`] if it is neither a fight nor the Boss.
     pub fn preview(&mut self, node: usize, consumables: &[fight::Consumable]) -> Result<Preview> {
         let run = self.open_run()?;
-        let state = self.state(&run)?;
+        let state = self.playable(&run)?;
         let layer = state.played.len();
         let map = run::map(run.seed);
         if !matches!(map[layer][node], NodeKind::Fight | NodeKind::Boss) {
@@ -916,7 +911,13 @@ impl Game {
     fn open_run(&mut self) -> Result<store::StoredRun> {
         let today = self.today()?;
         let opened_on = match self.store.latest_run()? {
-            Some(run) if run.closes_on > today => return Ok(run),
+            Some(run) if run.closes_on > today => {
+                // Falling closes the Run at once, so it pays on the next look rather than on Monday.
+                if self.state(&run)?.hp == 0 {
+                    self.pay_essence(&run)?;
+                }
+                return Ok(run);
+            }
             Some(run) => {
                 self.pay_essence(&run)?;
                 today.week(Weekday::Mon).first_day()
@@ -932,6 +933,15 @@ impl Game {
             closes_on,
             seed,
         })
+    }
+
+    /// `run`'s state while it has a next layer to play; fails with [`Error::RunClosed`] once the Hero fell or the Boss was fought.
+    fn playable(&self, run: &store::StoredRun) -> Result<RunState> {
+        let state = self.state(run)?;
+        if state.hp == 0 || state.played.len() >= run::map(run.seed).len() {
+            return Err(Error::RunClosed);
+        }
+        Ok(state)
     }
 
     /// Pays `run`'s Essence at its close: distance, plus leftover Gold and the Boss bonus if beaten unless the Hero fell.

@@ -1,6 +1,31 @@
 mod support;
 
+use habitrogue::{Error, RestChoice};
 use support::{open_with_seed, walk_to_boss};
+
+#[test]
+fn no_node_can_be_chosen_once_the_boss_was_fought() {
+    for won in [true, false] {
+        let (mut game, _clock) = (0..)
+            .filter_map(walk_to_boss)
+            .find_map(|(mut game, clock)| {
+                let fight = game.preview(0, &[]).unwrap().fight;
+                (fight.won == won).then_some((game, clock))
+            })
+            .unwrap();
+        game.choose_fight(0, &[]).unwrap();
+
+        assert!(matches!(game.choose_fight(0, &[]), Err(Error::RunClosed)));
+        assert!(matches!(game.choose_node(0), Err(Error::RunClosed)));
+        assert!(matches!(
+            game.choose_rest(0, RestChoice::Heal),
+            Err(Error::RunClosed)
+        ));
+        assert!(matches!(game.choose_event(0, 0), Err(Error::RunClosed)));
+        assert!(matches!(game.preview(0, &[]), Err(Error::RunClosed)));
+        assert!(matches!(game.event(0), Err(Error::RunClosed)));
+    }
+}
 
 #[test]
 fn the_boss_is_fought_as_the_last_node_exactly_as_its_preview_said() {
