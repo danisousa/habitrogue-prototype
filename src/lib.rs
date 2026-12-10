@@ -1,5 +1,6 @@
 //! Game core: the single facade the TUI talks to, with its commands and queries.
 
+pub mod balance;
 mod calendar;
 mod ledger;
 mod store;
@@ -110,6 +111,15 @@ pub struct HabitDay {
     pub done: bool,
 }
 
+/// The open Run as the header shows it.
+pub struct RunView {
+    pub opened_on: NaiveDate,
+    /// The Game date whose 04:00 closes the Run, always a Monday.
+    pub closes_on: NaiveDate,
+    /// The Gold earned into this Run.
+    pub gold: u32,
+}
+
 /// The Game core over one SQLite store.
 pub struct Game {
     store: Store,
@@ -125,11 +135,14 @@ impl Game {
         clock: Box<dyn Clock>,
         seeds: Box<dyn SeedSource>,
     ) -> Result<Game> {
-        Ok(Game {
+        let mut game = Game {
             store: Store::open(conn)?,
             clock,
             seeds,
-        })
+        };
+        // The first Run starts at install, not at the first command.
+        game.open_run()?;
+        Ok(game)
     }
 
     /// Adds a Habit whose Schedule applies from today.
@@ -164,7 +177,7 @@ impl Game {
         Ok(self.store.delete_habit(habit.0)?)
     }
 
-    /// Marks a Habit done for `counts_for`; fails with [`Error::OutsideWindow`] outside its 7-day window.
+    /// Marks a Habit done for `counts_for`, paying Gold into the open Run; fails with [`Error::OutsideWindow`] outside its 7-day window.
     pub fn mark_habit_done(&mut self, habit: HabitId, counts_for: NaiveDate) -> Result<()> {
         let today = self.today()?;
         let created = self.store.schedules(habit.0)?[0].0;
@@ -172,9 +185,20 @@ impl Game {
             return Err(Error::OutsideWindow);
         }
         let recorded_at = self.clock.now().to_utc();
-        Ok(self
+        if !self
             .store
-            .insert_mark(habit.0, counts_for, today, recorded_at)?)
+            .insert_mark(habit.0, counts_for, today, recorded_at)?
+        {
+            return Ok(());
+        }
+        let history = self.schedule_history(habit.0)?;
+        let marks = self.store.marks(habit.0)?;
+        if !ledger::counts(&history, &marks, counts_for) {
+            return Ok(());
+        }
+        let gold = balance::habit_gold(ledger::streak(&history, &marks, today));
+        let run = self.open_run()?;
+        Ok(self.store.insert_gold(run.id, gold, recorded_at)?)
     }
 
     /// The Habits view, in creation order.
@@ -206,6 +230,32 @@ impl Game {
                 })
             })
             .collect()
+    }
+
+    /// The open Run, opening the current week's Run if the last one has closed.
+    pub fn run(&mut self) -> Result<RunView> {
+        let run = self.open_run()?;
+        Ok(RunView {
+            opened_on: run.opened_on,
+            closes_on: run.closes_on,
+            gold: self.store.gold(run.id)?,
+        })
+    }
+
+    fn open_run(&mut self) -> Result<store::StoredRun> {
+        let today = self.today()?;
+        let opened_on = match self.store.latest_run()? {
+            Some(run) if run.closes_on > today => return Ok(run),
+            Some(_) => today.week(Weekday::Mon).first_day(),
+            None => today,
+        };
+        let closes_on = calendar::next_monday(today);
+        let id = self.store.insert_run(opened_on, closes_on)?;
+        Ok(store::StoredRun {
+            id,
+            opened_on,
+            closes_on,
+        })
     }
 
     fn schedule_history(&self, habit: i64) -> Result<Vec<(NaiveDate, Schedule)>> {

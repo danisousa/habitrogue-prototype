@@ -89,6 +89,7 @@ struct App {
     wizard: Option<Wizard>,
     confirm_delete: bool,
     habits: Vec<HabitRow>,
+    gold: u32,
 }
 
 /// Runs the TUI until the player quits; fails on a terminal or Game error.
@@ -101,6 +102,7 @@ pub fn run(game: Game) -> Result<(), Box<dyn Error>> {
         wizard: None,
         confirm_delete: false,
         habits: vec![],
+        gold: 0,
     };
     let mut terminal = ratatui::init();
     let result = event_loop(&mut terminal, &mut app);
@@ -111,6 +113,7 @@ pub fn run(game: Game) -> Result<(), Box<dyn Error>> {
 fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<(), Box<dyn Error>> {
     loop {
         app.habits = app.game.habits()?;
+        app.gold = app.game.run()?.gold;
         app.cursor = app.cursor.min(app.habits.len().saturating_sub(1));
         terminal.draw(|f| draw(f, app))?;
         if !event::poll(Duration::from_millis(500))? {
@@ -304,6 +307,15 @@ fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
     }
     f.render_widget(
         Paragraph::new(vec![Line::from(names), Line::from(under)]),
+        area,
+    );
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            "Gold ".dark_gray(),
+            app.gold.to_string().yellow().bold(),
+            " ".into(),
+        ]))
+        .alignment(Alignment::Right),
         area,
     );
 }
