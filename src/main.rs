@@ -1,3 +1,5 @@
+//! Binary entry point: opens the Game on the user's database and runs the TUI.
+
 mod tui;
 
 use std::error::Error;

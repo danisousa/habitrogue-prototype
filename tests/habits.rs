@@ -8,7 +8,8 @@ use support::{clock_at, open, open_at};
 fn an_every_day_habit_marked_done_shows_as_done_today() {
     let (mut game, _clock) = open_at("2025-03-05T10:00:00+01:00");
     let read = game.add_habit("Read", Schedule::EveryDay).unwrap();
-    game.mark_habit_done_today(read).unwrap();
+    let today = game.today().unwrap();
+    game.mark_habit_done(read, today).unwrap();
 
     let habits = game.habits().unwrap();
     assert_eq!(habits.len(), 1);
@@ -21,7 +22,8 @@ fn an_every_day_habit_marked_done_shows_as_done_today() {
 fn a_mark_at_three_fifty_nine_does_not_count_for_the_game_date_starting_at_four() {
     let (mut game, clock) = open_at("2025-03-05T03:59:00+01:00");
     let read = game.add_habit("Read", Schedule::EveryDay).unwrap();
-    game.mark_habit_done_today(read).unwrap();
+    let today = game.today().unwrap();
+    game.mark_habit_done(read, today).unwrap();
 
     clock.set("2025-03-05T04:00:00+01:00");
     assert!(!game.habits().unwrap()[0].done_today);
@@ -35,7 +37,8 @@ fn habits_and_marks_persist_across_restarts() {
 
     let mut game = open(Connection::open(&path).unwrap(), &clock);
     let read = game.add_habit("Read", Schedule::EveryDay).unwrap();
-    game.mark_habit_done_today(read).unwrap();
+    let today = game.today().unwrap();
+    game.mark_habit_done(read, today).unwrap();
     drop(game);
 
     let mut game = open(Connection::open(&path).unwrap(), &clock);
