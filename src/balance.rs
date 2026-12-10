@@ -11,7 +11,7 @@ pub const STREAK_BONUS_PERCENT: u32 = 10;
 pub const STREAK_BONUS_CAP: u32 = 10;
 /// Gold a Freeze costs.
 pub const FREEZE_PRICE: u32 = 60;
-/// The most Freezes the player can hold through buying.
+/// The most Freezes the player can hold through buying or rewards.
 pub const FREEZE_CAP: u32 = 3;
 /// The most Steps the player can bank.
 pub const STEP_CAP: u32 = 3;
@@ -31,6 +31,14 @@ pub const ITEM_SLOTS: usize = 3;
 pub const IRON_SWORD_ATK: u32 = 2;
 /// DEF a Buckler adds.
 pub const BUCKLER_DEF: u32 = 1;
+/// ATK an Iron sword+ adds.
+pub const IRON_SWORD_PLUS_ATK: u32 = 4;
+/// DEF a Buckler+ adds.
+pub const BUCKLER_PLUS_DEF: u32 = 2;
+/// ATK Swift boots+ add on top of striking first.
+pub const SWIFT_BOOTS_PLUS_ATK: u32 = 1;
+/// DEF Thick gloves+ add on top of blocking Thorns.
+pub const THICK_GLOVES_PLUS_DEF: u32 = 1;
 /// ATK a Whetstone adds for one fight.
 pub const WHETSTONE_ATK: u32 = 3;
 /// HP a Healing draught heals before a fight.

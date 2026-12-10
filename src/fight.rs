@@ -24,6 +24,14 @@ pub enum Item {
     SwiftBoots,
     /// The Hero takes no [`Trait::Thorns`] damage.
     ThickGloves,
+    /// Adds [`balance::IRON_SWORD_PLUS_ATK`] to the Hero's ATK.
+    IronSwordPlus,
+    /// Adds [`balance::BUCKLER_PLUS_DEF`] to the Hero's DEF.
+    BucklerPlus,
+    /// Like [`Item::SwiftBoots`], and adds [`balance::SWIFT_BOOTS_PLUS_ATK`] to the Hero's ATK.
+    SwiftBootsPlus,
+    /// Like [`Item::ThickGloves`], and adds [`balance::THICK_GLOVES_PLUS_DEF`] to the Hero's DEF.
+    ThickGlovesPlus,
 }
 
 impl Item {
@@ -34,6 +42,21 @@ impl Item {
             Item::Buckler => "Buckler",
             Item::SwiftBoots => "Swift boots",
             Item::ThickGloves => "Thick gloves",
+            Item::IronSwordPlus => "Iron sword+",
+            Item::BucklerPlus => "Buckler+",
+            Item::SwiftBootsPlus => "Swift boots+",
+            Item::ThickGlovesPlus => "Thick gloves+",
+        }
+    }
+
+    /// The Item's "+" version, or `None` if it is already one.
+    pub fn upgraded(self) -> Option<Item> {
+        match self {
+            Item::IronSword => Some(Item::IronSwordPlus),
+            Item::Buckler => Some(Item::BucklerPlus),
+            Item::SwiftBoots => Some(Item::SwiftBootsPlus),
+            Item::ThickGloves => Some(Item::ThickGlovesPlus),
+            _ => None,
         }
     }
 }
@@ -106,9 +129,21 @@ pub fn equip(hero: &Fighter, items: &[Item]) -> Fighter {
     let count = |item| items.iter().filter(|i| **i == item).count() as u32;
     Fighter {
         hp: hero.hp,
-        atk: hero.atk + balance::IRON_SWORD_ATK * count(Item::IronSword),
-        def: hero.def + balance::BUCKLER_DEF * count(Item::Buckler),
+        atk: hero.atk
+            + balance::IRON_SWORD_ATK * count(Item::IronSword)
+            + balance::IRON_SWORD_PLUS_ATK * count(Item::IronSwordPlus)
+            + balance::SWIFT_BOOTS_PLUS_ATK * count(Item::SwiftBootsPlus),
+        def: hero.def
+            + balance::BUCKLER_DEF * count(Item::Buckler)
+            + balance::BUCKLER_PLUS_DEF * count(Item::BucklerPlus)
+            + balance::THICK_GLOVES_PLUS_DEF * count(Item::ThickGlovesPlus),
     }
+}
+
+fn carries(items: &[Item], item: Item) -> bool {
+    items
+        .iter()
+        .any(|i| *i == item || Some(*i) == item.upgraded())
 }
 
 /// Resolves a fight with the Hero's `items` and the `consumables` spent on it: alternating hits, the Hero first unless the enemy is [`Trait::Fast`], each dealing ATK − DEF with a minimum of 1.
@@ -120,9 +155,9 @@ pub fn resolve(hero: &Fighter, enemy: &Enemy, items: &[Item], consumables: &[Con
     if consumables.contains(&Consumable::HealingDraught) {
         hero.hp = (hero.hp + balance::HEALING_DRAUGHT_HP).min(balance::HERO_HP);
     }
-    let thorny = enemy.traits.contains(&Trait::Thorns) && !items.contains(&Item::ThickGloves);
+    let thorny = enemy.traits.contains(&Trait::Thorns) && !carries(items, Item::ThickGloves);
     let (mut hero_hp, mut enemy_hp) = (hero.hp, enemy.stats.hp);
-    let mut by_hero = !enemy.traits.contains(&Trait::Fast) || items.contains(&Item::SwiftBoots);
+    let mut by_hero = !enemy.traits.contains(&Trait::Fast) || carries(items, Item::SwiftBoots);
     let mut armour =
         enemy.traits.contains(&Trait::Armoured) && !consumables.contains(&Consumable::AcidFlask);
     let mut hits = vec![];

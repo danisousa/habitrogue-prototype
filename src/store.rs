@@ -74,6 +74,19 @@ const MIGRATIONS: &[&str] = &[
         consumable TEXT NOT NULL
     );
 ",
+    "
+    CREATE TABLE rewards (
+        run_id INTEGER NOT NULL REFERENCES runs (id),
+        layer INTEGER NOT NULL,
+        reward TEXT NOT NULL,
+        recorded_at TEXT NOT NULL
+    );
+    CREATE TABLE rest_upgrades (
+        run_id INTEGER NOT NULL REFERENCES runs (id),
+        layer INTEGER NOT NULL,
+        item INTEGER NOT NULL
+    );
+",
 ];
 
 /// A Habit row with its latest Schedule key.
@@ -223,10 +236,11 @@ impl Store {
         tx.commit()
     }
 
-    /// Freezes held: bought minus spent and not refunded.
+    /// Freezes held: bought or picked as a reward, minus spent and not refunded.
     pub fn freezes(&self) -> Result<u32> {
         self.conn.query_row(
             "SELECT (SELECT COUNT(*) FROM freeze_purchases)
+                  + (SELECT COUNT(*) FROM rewards WHERE reward = 'freeze')
                   - (SELECT COUNT(*) FROM freeze_spends WHERE refunded_on IS NULL)",
             [],
             |r| r.get(0),
@@ -314,13 +328,15 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Records the Node chosen in `layer` of a Run, by its position in that layer, with the Consumables spent on it.
+    /// Records the Node chosen in `layer` of a Run, by its position in that layer, with the Consumables spent on it or the Item upgraded there by its position.
+    #[allow(clippy::too_many_arguments)]
     pub fn insert_play(
         &mut self,
         run_id: i64,
         layer: usize,
         node: usize,
         consumables: &[&str],
+        upgrade: Option<usize>,
         played_on: NaiveDate,
         recorded_at: DateTime<Utc>,
     ) -> Result<()> {
@@ -333,6 +349,12 @@ impl Store {
             tx.execute(
                 "INSERT INTO fight_consumables (run_id, layer, consumable) VALUES (?1, ?2, ?3)",
                 (run_id, layer as i64, consumable),
+            )?;
+        }
+        if let Some(item) = upgrade {
+            tx.execute(
+                "INSERT INTO rest_upgrades (run_id, layer, item) VALUES (?1, ?2, ?3)",
+                (run_id, layer as i64, item as i64),
             )?;
         }
         tx.commit()
@@ -384,6 +406,30 @@ impl Store {
         .collect()
     }
 
+    /// Records the reward picked after the fight in `layer` of a Run.
+    pub fn insert_reward(
+        &self,
+        run_id: i64,
+        layer: usize,
+        reward: &str,
+        recorded_at: DateTime<Utc>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO rewards (run_id, layer, reward, recorded_at) VALUES (?1, ?2, ?3, ?4)",
+            (run_id, layer as i64, reward, recorded_at),
+        )?;
+        Ok(())
+    }
+
+    /// A Run's picked rewards as `(layer, reward)`, oldest first.
+    pub fn rewards(&self, run_id: i64) -> Result<Vec<(usize, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT layer, reward FROM rewards WHERE run_id = ?1 ORDER BY rowid")?;
+        stmt.query_map([run_id], |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?)))?
+            .collect()
+    }
+
     /// The Consumables spent in a Run's fights as `(layer, consumable)`.
     pub fn spent_consumables(&self, run_id: i64) -> Result<Vec<(usize, String)>> {
         let mut stmt = self
@@ -391,6 +437,17 @@ impl Store {
             .prepare("SELECT layer, consumable FROM fight_consumables WHERE run_id = ?1")?;
         stmt.query_map([run_id], |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?)))?
             .collect()
+    }
+
+    /// The Items upgraded at a Run's rests as `(layer, item)`, by the Item's position in the Hero's Items.
+    pub fn upgrades(&self, run_id: i64) -> Result<Vec<(usize, usize)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT layer, item FROM rest_upgrades WHERE run_id = ?1")?;
+        stmt.query_map([run_id], |r| {
+            Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)? as usize))
+        })?
+        .collect()
     }
 
     /// Stores the latest Game date seen.

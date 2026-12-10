@@ -2,7 +2,7 @@ mod support;
 
 use habitrogue::balance::{HERO_ATK, IRON_SWORD_ATK, ITEM_SLOTS};
 use habitrogue::fight::Item;
-use habitrogue::{Error, Game, Goods, NodeKind, Schedule};
+use habitrogue::{Error, Game, Goods, NodeKind, RestChoice, Schedule};
 use support::{FakeClock, date, open_with_seed};
 
 /// A Game installed on a Monday whose first `layers` layers each offer a shop, with `seed` skipped past `from`.
@@ -131,7 +131,7 @@ fn the_shop_is_only_open_while_the_hero_stands_at_it() {
         assert!(game.shop().is_ok());
         clock.set("2025-03-04T10:00:00+01:00");
 
-        game.choose_node(rest).unwrap();
+        game.choose_rest(rest, RestChoice::Heal).unwrap();
 
         assert!(matches!(game.buy(0), Err(Error::NotAtShop)));
         return;

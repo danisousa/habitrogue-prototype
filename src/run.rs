@@ -4,7 +4,7 @@ use chrono::NaiveDate;
 
 use crate::balance;
 use crate::fight::{self, Consumable, Enemy, Fighter, Item};
-use crate::{Goods, NodeKind};
+use crate::{Goods, NodeKind, Reward};
 
 /// Steps left today: one accrues per Game date from `opened_on`, banked up to [`balance::STEP_CAP`], minus those spent on `played_on` dates.
 pub fn steps(opened_on: NaiveDate, today: NaiveDate, played_on: &[NaiveDate]) -> u32 {
@@ -30,6 +30,8 @@ pub struct Played {
     pub node: usize,
     pub items: Vec<Item>,
     pub consumables: Vec<Consumable>,
+    /// Whether the Hero upgraded an Item here instead of healing, at a rest.
+    pub upgraded: bool,
 }
 
 /// The Hero's HP after the Nodes `played`, one per layer of the map for `seed`.
@@ -38,7 +40,9 @@ pub fn hero_hp(seed: u64, played: &[Played]) -> u32 {
     let mut hp = balance::HERO_HP;
     for (layer, play) in played.iter().enumerate() {
         match map[layer][play.node] {
-            NodeKind::Rest => hp = (hp + balance::REST_HEAL).min(balance::HERO_HP),
+            NodeKind::Rest if !play.upgraded => {
+                hp = (hp + balance::REST_HEAL).min(balance::HERO_HP)
+            }
             NodeKind::Fight => {
                 hp = fight::resolve(
                     &hero(hp),
@@ -68,6 +72,18 @@ pub fn shop(seed: u64, layer: usize, node: usize) -> Vec<Goods> {
                 .map(|c| Goods::Consumable(balance::CONSUMABLES[c].0)),
         )
         .collect()
+}
+
+/// The rewards of the fight Node at `node` in `layer` of the map for `seed`: an Item, a Consumable and a Freeze.
+pub fn rewards(seed: u64, layer: usize, node: usize) -> Vec<Reward> {
+    let mut rng = Rng(seed ^ ((layer * 8 + node + 1) as u64).wrapping_mul(0x9FB2_1C65_1E98_DF25));
+    let item = balance::ITEMS[rng.below(balance::ITEMS.len() as u64) as usize].0;
+    let consumable = balance::CONSUMABLES[rng.below(balance::CONSUMABLES.len() as u64) as usize].0;
+    vec![
+        Reward::Item(item),
+        Reward::Consumable(consumable),
+        Reward::Freeze,
+    ]
 }
 
 /// The enemy of the fight Node at `node` in `layer` of the map for `seed`, from [`balance::ENEMIES`].
