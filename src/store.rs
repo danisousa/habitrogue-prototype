@@ -3,7 +3,8 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use rusqlite::{Connection, OptionalExtension, Result};
 
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE last_seen (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         game_date TEXT NOT NULL
@@ -25,13 +26,33 @@ const MIGRATIONS: &[&str] = &["
         recorded_at TEXT NOT NULL,
         PRIMARY KEY (habit_id, counts_for)
     );
-"];
+",
+    "
+    CREATE TABLE runs (
+        id INTEGER PRIMARY KEY,
+        opened_on TEXT NOT NULL,
+        closes_on TEXT NOT NULL
+    );
+    CREATE TABLE gold_ledger (
+        run_id INTEGER NOT NULL REFERENCES runs (id),
+        amount INTEGER NOT NULL,
+        recorded_at TEXT NOT NULL
+    );
+",
+];
 
 /// A Habit row with its latest Schedule key.
 pub struct StoredHabit {
     pub id: i64,
     pub name: String,
     pub schedule: String,
+}
+
+/// A Run row.
+pub struct StoredRun {
+    pub id: i64,
+    pub opened_on: NaiveDate,
+    pub closes_on: NaiveDate,
 }
 
 /// The raw facts in one SQLite connection.
@@ -118,19 +139,37 @@ impl Store {
         .collect()
     }
 
-    /// Records a mark, ignoring one already recorded for the same Game date.
+    /// Records a mark, ignoring one already recorded for the same Game date; returns whether it was new.
     pub fn insert_mark(
         &self,
         habit_id: i64,
         counts_for: NaiveDate,
         recorded_on: NaiveDate,
         recorded_at: DateTime<Utc>,
-    ) -> Result<()> {
-        self.conn.execute(
+    ) -> Result<bool> {
+        let inserted = self.conn.execute(
             "INSERT OR IGNORE INTO habit_marks (habit_id, counts_for, recorded_on, recorded_at) VALUES (?1, ?2, ?3, ?4)",
             (habit_id, counts_for, recorded_on, recorded_at),
         )?;
+        Ok(inserted == 1)
+    }
+
+    /// Records Gold earned into a Run.
+    pub fn insert_gold(&self, run_id: i64, amount: u32, recorded_at: DateTime<Utc>) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO gold_ledger (run_id, amount, recorded_at) VALUES (?1, ?2, ?3)",
+            (run_id, amount, recorded_at),
+        )?;
         Ok(())
+    }
+
+    /// The Gold balance of a Run.
+    pub fn gold(&self, run_id: i64) -> Result<u32> {
+        self.conn.query_row(
+            "SELECT COALESCE(SUM(amount), 0) FROM gold_ledger WHERE run_id = ?1",
+            [run_id],
+            |r| r.get(0),
+        )
     }
 
     /// The Game dates a Habit is marked for.
@@ -148,6 +187,32 @@ impl Store {
         )?;
         stmt.query_map([habit_id], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect()
+    }
+
+    /// The most recently opened Run, if any.
+    pub fn latest_run(&self) -> Result<Option<StoredRun>> {
+        self.conn
+            .query_row(
+                "SELECT id, opened_on, closes_on FROM runs ORDER BY id DESC LIMIT 1",
+                [],
+                |r| {
+                    Ok(StoredRun {
+                        id: r.get(0)?,
+                        opened_on: r.get(1)?,
+                        closes_on: r.get(2)?,
+                    })
+                },
+            )
+            .optional()
+    }
+
+    /// Opens a Run; returns its id.
+    pub fn insert_run(&self, opened_on: NaiveDate, closes_on: NaiveDate) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO runs (opened_on, closes_on) VALUES (?1, ?2)",
+            (opened_on, closes_on),
+        )?;
+        Ok(self.conn.last_insert_rowid())
     }
 
     /// Stores the latest Game date seen.

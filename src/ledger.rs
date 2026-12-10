@@ -1,4 +1,4 @@
-//! Habit ledger: derives Streaks and the 7-day window from Schedule history and marks.
+//! Habit ledger: derives Streaks, the 7-day window and which marks count from Schedule history and marks.
 
 use chrono::{Datelike, NaiveDate, TimeDelta, Weekday};
 
@@ -53,6 +53,22 @@ pub fn is_due(history: &[(NaiveDate, Schedule)], day: NaiveDate) -> bool {
             Schedule::Weekdays(days) => days.contains(day.weekday()),
             _ => true,
         }
+}
+
+/// Whether the mark on `day` counts towards the Streak: due, and for times-per-week Habits within the week's target.
+pub fn counts(history: &[(NaiveDate, Schedule)], marks: &[NaiveDate], day: NaiveDate) -> bool {
+    let entry = entry_on(history, day);
+    match entry.1 {
+        Schedule::TimesPerWeek(times) => {
+            let week = day.week(Weekday::Mon);
+            let in_period = marks
+                .iter()
+                .filter(|m| week.days().contains(m) && entry_on(history, **m) == entry)
+                .count();
+            in_period <= times as usize
+        }
+        _ => is_due(history, day),
+    }
 }
 
 fn entry_on(history: &[(NaiveDate, Schedule)], day: NaiveDate) -> (NaiveDate, Schedule) {
