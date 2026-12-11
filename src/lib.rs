@@ -18,6 +18,8 @@ pub enum Error {
     OutsideWindow,
     /// A Freeze purchase with less Gold in the open Run than its price.
     NotEnoughGold,
+    /// An Unlock purchase with less Essence than its price.
+    NotEnoughEssence,
     /// A Freeze purchase or reward while already holding the cap.
     FreezeCap,
     /// A repair for a Habit whose Streak is not broken or whose misses are more than 7 days old.
@@ -32,7 +34,7 @@ pub enum Error {
     RunClosed,
     /// A shop command while the Hero is not standing at a shop.
     NotAtShop,
-    /// A purchase of an offer already bought.
+    /// A purchase of an offer already bought, or of an Unlock already owned.
     SoldOut,
     /// An Item purchase or reward while every Item slot is taken.
     SlotsFull,
@@ -57,6 +59,7 @@ impl std::fmt::Display for Error {
         match self {
             Error::OutsideWindow => write!(f, "the Game date is outside the 7-day window"),
             Error::NotEnoughGold => write!(f, "not enough Gold in the open Run"),
+            Error::NotEnoughEssence => write!(f, "not enough Essence"),
             Error::FreezeCap => write!(f, "already holding the most Freezes"),
             Error::NotRepairable => write!(f, "the Streak cannot be repaired"),
             Error::NoFreeze => write!(f, "no Freeze left"),
@@ -253,6 +256,8 @@ impl Goods {
             Goods::Item(fight::Item::Buckler) => "item:buckler",
             Goods::Item(fight::Item::SwiftBoots) => "item:swift_boots",
             Goods::Item(fight::Item::ThickGloves) => "item:thick_gloves",
+            Goods::Item(fight::Item::SpikedMail) => "item:spiked_mail",
+            Goods::Item(fight::Item::HuntersCharm) => "item:hunters_charm",
             Goods::Item(_) => unreachable!("only base Items are gained"),
             Goods::Consumable(fight::Consumable::Whetstone) => "consumable:whetstone",
             Goods::Consumable(fight::Consumable::HealingDraught) => "consumable:healing_draught",
@@ -272,6 +277,39 @@ impl Goods {
             .find(|g| g.key() == key)
             .unwrap_or_else(|| unreachable!("unknown goods {key}"))
     }
+}
+
+/// A permanent addition to the pools later Runs draw from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unlock {
+    Item(fight::Item),
+    /// An event, by its name in [`balance::EVENTS`].
+    Event(&'static str),
+}
+
+impl Unlock {
+    /// The Unlock's name as the player reads it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Unlock::Item(item) => item.name(),
+            Unlock::Event(name) => name,
+        }
+    }
+
+    fn key(self) -> String {
+        match self {
+            Unlock::Item(item) => Goods::Item(item).key().to_string(),
+            Unlock::Event(name) => format!("event:{name}"),
+        }
+    }
+}
+
+/// An Unlock as the Unlocks view shows it.
+pub struct UnlockRow {
+    pub unlock: Unlock,
+    /// Its price in Essence.
+    pub price: u32,
+    pub owned: bool,
 }
 
 /// One of the 3 cards a won fight offers.
@@ -696,7 +734,8 @@ impl Game {
         if run::map(run.seed)[layer][node] != NodeKind::Event {
             return Err(Error::NotPlayable);
         }
-        let (name, text, options) = balance::EVENTS[run::event(run.seed, layer, node)];
+        let pool = self.pool(run)?;
+        let (name, text, options) = balance::EVENTS[run::event(run.seed, &pool, layer, node)];
         let freezes = self.store.freezes()?;
         Ok(Event {
             name,
@@ -843,7 +882,7 @@ impl Game {
         if run::map(run.seed)[layer][node] != NodeKind::Shop {
             return Err(Error::NotAtShop);
         }
-        Ok(run::shop(run.seed, layer, node)
+        Ok(run::shop(run.seed, &self.pool(&run)?, layer, node)
             .into_iter()
             .enumerate()
             .map(|(at, goods)| Offer {
@@ -858,14 +897,14 @@ impl Game {
     pub fn rewards(&mut self) -> Result<Vec<Reward>> {
         let run = self.open_run()?;
         let state = self.state(&run)?;
-        Ok(offered(&run, &state)?.1)
+        Ok(offered(&run, &self.pool(&run)?, &state)?.1)
     }
 
     /// Takes the `reward`th reward of the fight the Hero just won; fails with [`Error::NoReward`], [`Error::SlotsFull`] or [`Error::FreezeCap`].
     pub fn pick_reward(&mut self, reward: usize) -> Result<()> {
         let run = self.open_run()?;
         let state = self.state(&run)?;
-        let (layer, rewards) = offered(&run, &state)?;
+        let (layer, rewards) = offered(&run, &self.pool(&run)?, &state)?;
         let reward = rewards[reward];
         if matches!(reward, Reward::Item(_)) && state.items.len() >= balance::ITEM_SLOTS {
             return Err(Error::SlotsFull);
@@ -939,6 +978,46 @@ impl Game {
         Ok(self.store.essence()?)
     }
 
+    /// Every Unlock in [`balance::UNLOCKS`] order, with whether it is owned.
+    pub fn unlocks(&mut self) -> Result<Vec<UnlockRow>> {
+        self.today()?;
+        let owned = self.store.unlocks()?;
+        Ok(balance::UNLOCKS
+            .iter()
+            .map(|(unlock, price)| UnlockRow {
+                unlock: *unlock,
+                price: *price,
+                owned: owned.iter().any(|(key, _)| *key == unlock.key()),
+            })
+            .collect())
+    }
+
+    /// Buys the `unlock`th Unlock with Essence; it joins the open Run's pools if no Node was played in it yet, else from the next Run. Fails with [`Error::SoldOut`] or [`Error::NotEnoughEssence`].
+    pub fn buy_unlock(&mut self, unlock: usize) -> Result<()> {
+        let run = self.open_run()?;
+        let UnlockRow {
+            unlock,
+            price,
+            owned,
+        } = self.unlocks()?.swap_remove(unlock);
+        if owned {
+            return Err(Error::SoldOut);
+        }
+        if self.store.essence()? < price {
+            return Err(Error::NotEnoughEssence);
+        }
+        // Run ids only grow by one, so the next Run's id is known before it opens.
+        let from = if self.store.plays(run.id)?.is_empty() {
+            run.id
+        } else {
+            run.id + 1
+        };
+        let recorded_at = self.clock.now().to_utc();
+        Ok(self
+            .store
+            .buy_unlock(&unlock.key(), price, from, recorded_at)?)
+    }
+
     /// The Freezes the player holds, which persist across Runs.
     pub fn freezes(&mut self) -> Result<u32> {
         self.today()?;
@@ -1005,12 +1084,13 @@ impl Game {
             .collect();
         let rewards = self.store.rewards(run.id)?;
         let plays = self.store.plays(run.id)?;
+        let pool = self.pool(run)?;
         let events: Vec<(usize, Outcome)> = self
             .store
             .event_choices(run.id)?
             .into_iter()
             .map(|(layer, option)| {
-                let event = run::event(run.seed, layer, plays[layer].0);
+                let event = run::event(run.seed, &pool, layer, plays[layer].0);
                 (layer, balance::EVENTS[event].2[option].1)
             })
             .collect();
@@ -1102,6 +1182,30 @@ impl Game {
         })
     }
 
+    /// What `run` draws from: base content plus the Unlocks that joined its pools.
+    fn pool(&self, run: &store::StoredRun) -> Result<run::Pool> {
+        let joined: Vec<String> = self
+            .store
+            .unlocks()?
+            .into_iter()
+            .filter(|(_, from)| *from <= run.id)
+            .map(|(key, _)| key)
+            .collect();
+        let open = |unlock: Unlock| {
+            balance::UNLOCKS.iter().all(|(u, _)| *u != unlock) || joined.contains(&unlock.key())
+        };
+        Ok(run::Pool {
+            items: balance::ITEMS
+                .iter()
+                .map(|(item, _)| *item)
+                .filter(|item| open(Unlock::Item(*item)))
+                .collect(),
+            events: (0..balance::EVENTS.len())
+                .filter(|e| open(Unlock::Event(balance::EVENTS[*e].0)))
+                .collect(),
+        })
+    }
+
     fn schedule_history(&self, habit: i64) -> Result<Vec<(NaiveDate, Schedule)>> {
         Ok(self
             .store
@@ -1177,7 +1281,11 @@ fn aimed(run: &store::StoredRun, state: &RunState, at: NodeRef) -> Result<usize>
 }
 
 /// The layer of the fight the Hero just won in `run` with its rewards, while none is picked; fails with [`Error::NoReward`].
-fn offered(run: &store::StoredRun, state: &RunState) -> Result<(usize, Vec<Reward>)> {
+fn offered(
+    run: &store::StoredRun,
+    pool: &run::Pool,
+    state: &RunState,
+) -> Result<(usize, Vec<Reward>)> {
     let Some(layer) = state.played.len().checked_sub(1) else {
         return Err(Error::NoReward);
     };
@@ -1188,7 +1296,7 @@ fn offered(run: &store::StoredRun, state: &RunState) -> Result<(usize, Vec<Rewar
     {
         return Err(Error::NoReward);
     }
-    Ok((layer, run::rewards(run.seed, layer, node)))
+    Ok((layer, run::rewards(run.seed, pool, layer, node)))
 }
 
 /// Why the Hero in `state`, with `freezes` held, cannot take an event option with `outcome`, if it cannot.

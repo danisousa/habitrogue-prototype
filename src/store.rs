@@ -113,6 +113,14 @@ const MIGRATIONS: &[&str] = &[
         recorded_at TEXT NOT NULL
     );
 ",
+    "
+    CREATE TABLE unlocks (
+        unlock TEXT PRIMARY KEY,
+        price INTEGER NOT NULL,
+        from_run_id INTEGER NOT NULL,
+        recorded_at TEXT NOT NULL
+    );
+",
 ];
 
 /// A Habit row with its latest Schedule key.
@@ -413,13 +421,38 @@ impl Store {
         Ok(())
     }
 
-    /// The Essence balance.
+    /// The Essence balance: paid by closed Runs minus spent on Unlocks.
     pub fn essence(&self) -> Result<u32> {
         self.conn.query_row(
-            "SELECT COALESCE(SUM(amount), 0) FROM essence_ledger",
+            "SELECT (SELECT COALESCE(SUM(amount), 0) FROM essence_ledger)
+                  - (SELECT COALESCE(SUM(price), 0) FROM unlocks)",
             [],
             |r| r.get(0),
         )
+    }
+
+    /// Buys an Unlock with Essence, joining the pools of Runs from `from_run_id` on.
+    pub fn buy_unlock(
+        &self,
+        unlock: &str,
+        price: u32,
+        from_run_id: i64,
+        recorded_at: DateTime<Utc>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO unlocks (unlock, price, from_run_id, recorded_at) VALUES (?1, ?2, ?3, ?4)",
+            (unlock, price, from_run_id, recorded_at),
+        )?;
+        Ok(())
+    }
+
+    /// The Unlocks owned as `(unlock, from_run_id)`.
+    pub fn unlocks(&self) -> Result<Vec<(String, i64)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT unlock, from_run_id FROM unlocks")?;
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect()
     }
 
     /// The Gold balance of a Run.

@@ -1,6 +1,7 @@
 use habitrogue::balance::{
-    BUCKLER_DEF, BUCKLER_PLUS_DEF, HEALING_DRAUGHT_HP, HERO_HP, IRON_SWORD_ATK,
-    IRON_SWORD_PLUS_ATK, SWIFT_BOOTS_PLUS_ATK, THICK_GLOVES_PLUS_DEF, THORNS_DAMAGE, WHETSTONE_ATK,
+    BUCKLER_DEF, BUCKLER_PLUS_DEF, HEALING_DRAUGHT_HP, HERO_HP, HUNTERS_CHARM_PLUS_ATK,
+    IRON_SWORD_ATK, IRON_SWORD_PLUS_ATK, SPIKED_MAIL_DAMAGE, SPIKED_MAIL_PLUS_DAMAGE,
+    SWIFT_BOOTS_PLUS_ATK, THICK_GLOVES_PLUS_DEF, THORNS_DAMAGE, WHETSTONE_ATK,
 };
 use habitrogue::fight::{Consumable, Enemy, Fighter, Item, Trait, resolve};
 
@@ -259,4 +260,69 @@ fn thick_gloves_plus_turn_thorns_away_with_more_def() {
 
     assert!(fight.hits.iter().all(|h| h.thorns == 0));
     assert_eq!(fight.hits[1].damage, 6 - THICK_GLOVES_PLUS_DEF);
+}
+
+#[test]
+fn spiked_mail_deals_damage_back_for_every_hit_taken() {
+    let fight = resolve(
+        &hero(30, 5, 0),
+        &enemy(50, 3, 1, &[]),
+        &[Item::SpikedMail],
+        &[],
+    );
+
+    assert_eq!(fight.hits[1].spikes, SPIKED_MAIL_DAMAGE);
+    assert_eq!(fight.hits[1].enemy_hp, 50 - 4 - SPIKED_MAIL_DAMAGE);
+    assert_eq!(fight.hits[1].hero_hp, 27);
+}
+
+#[test]
+fn an_enemy_felled_by_spikes_loses_the_fight() {
+    let fight = resolve(
+        &hero(30, 5, 0),
+        &enemy(1, 3, 0, &[Trait::Fast]),
+        &[Item::SpikedMail],
+        &[],
+    );
+
+    assert_eq!(fight.hits.len(), 1);
+    assert!(fight.won);
+    assert_eq!(fight.hero_hp, 27);
+}
+
+#[test]
+fn spiked_mail_plus_deals_more_damage_back() {
+    let fight = resolve(
+        &hero(30, 5, 0),
+        &enemy(50, 3, 1, &[]),
+        &[Item::SpikedMailPlus],
+        &[],
+    );
+
+    assert_eq!(fight.hits[1].spikes, SPIKED_MAIL_PLUS_DAMAGE);
+}
+
+#[test]
+fn a_hunters_charm_pierces_an_armoured_enemys_first_hit() {
+    let fight = resolve(
+        &hero(30, 5, 0),
+        &enemy(12, 3, 1, &[Trait::Armoured]),
+        &[Item::HuntersCharm],
+        &[],
+    );
+
+    assert_eq!(fight.hits[0].damage, 4);
+    assert_eq!(fight.turns, 3);
+}
+
+#[test]
+fn a_hunters_charm_plus_pierces_armour_with_more_atk() {
+    let fight = resolve(
+        &hero(30, 5, 0),
+        &enemy(50, 3, 1, &[Trait::Armoured]),
+        &[Item::HuntersCharmPlus],
+        &[],
+    );
+
+    assert_eq!(fight.hits[0].damage, 5 + HUNTERS_CHARM_PLUS_ATK - 1);
 }
