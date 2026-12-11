@@ -3,7 +3,7 @@ mod support;
 use habitrogue::balance::{HERO_ATK, IRON_SWORD_ATK, ITEM_SLOTS};
 use habitrogue::fight::Item;
 use habitrogue::{Error, Game, Goods, NodeKind, RestChoice, Schedule};
-use support::{FakeClock, date, open_with_seed};
+use support::{FakeClock, PlayNow, date, open_with_seed};
 
 /// A Game installed on a Monday whose first `layers` layers each offer a shop, with `seed` skipped past `from`.
 fn open_with_shops(layers: usize, from: u64) -> (Game, FakeClock, u64) {
@@ -40,7 +40,7 @@ fn at_a_shop(habits: usize) -> Game {
     let (mut game, _clock, _seed) = open_with_shops(1, 0);
     earn(&mut game, habits);
     let shop = shop_in(&mut game, 0);
-    game.choose_node(shop).unwrap();
+    game.choose_node_now(shop).unwrap();
     game
 }
 
@@ -57,7 +57,7 @@ fn choosing_a_shop_spends_a_step() {
     let (mut game, _clock, _seed) = open_with_shops(1, 0);
     let shop = shop_in(&mut game, 0);
 
-    game.choose_node(shop).unwrap();
+    game.choose_node_now(shop).unwrap();
 
     let run = game.run().unwrap();
     assert_eq!((run.layer, run.steps), (1, 0));
@@ -127,11 +127,11 @@ fn the_shop_is_only_open_while_the_hero_stands_at_it() {
         earn(&mut game, 20);
         assert!(matches!(game.shop(), Err(Error::NotAtShop)));
         assert!(matches!(game.buy(0), Err(Error::NotAtShop)));
-        game.choose_node(shop).unwrap();
+        game.choose_node_now(shop).unwrap();
         assert!(game.shop().is_ok());
         clock.set("2025-03-04T10:00:00+01:00");
 
-        game.choose_rest(rest, RestChoice::Heal).unwrap();
+        game.choose_rest_now(rest, RestChoice::Heal).unwrap();
 
         assert!(matches!(game.buy(0), Err(Error::NotAtShop)));
         return;
@@ -147,7 +147,7 @@ fn the_hero_carries_only_as_many_items_as_it_has_slots() {
     for layer in 0..shops {
         clock.set(&format!("2025-03-0{}T10:00:00+01:00", 3 + layer));
         let shop = shop_in(&mut game, layer);
-        game.choose_node(shop).unwrap();
+        game.choose_node_now(shop).unwrap();
         for (at, offer) in game.shop().unwrap().iter().enumerate() {
             if let Goods::Item(_) = offer.goods
                 && let Err(e) = game.buy(at)
@@ -166,8 +166,8 @@ fn shop_stock_comes_from_the_runs_seed() {
     let (mut game, _clock, seed) = open_with_shops(1, 0);
     let (mut again, _clock, _) = open_with_shops(1, seed);
     let shop = shop_in(&mut game, 0);
-    game.choose_node(shop).unwrap();
-    again.choose_node(shop).unwrap();
+    game.choose_node_now(shop).unwrap();
+    again.choose_node_now(shop).unwrap();
 
     let goods =
         |g: &mut Game| -> Vec<Goods> { g.shop().unwrap().iter().map(|o| o.goods).collect() };
@@ -182,7 +182,7 @@ fn an_iron_sword_raises_the_heros_atk() {
         from = seed + 1;
         earn(&mut game, 20);
         let shop = shop_in(&mut game, 0);
-        game.choose_node(shop).unwrap();
+        game.choose_node_now(shop).unwrap();
         let Some(at) = game
             .shop()
             .unwrap()

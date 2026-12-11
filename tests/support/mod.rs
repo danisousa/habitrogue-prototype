@@ -4,7 +4,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use chrono::{DateTime, FixedOffset, NaiveDate};
-use habitrogue::{Clock, Game, NodeKind, RestChoice, SeedSource};
+use habitrogue::fight::Consumable;
+use habitrogue::{Clock, Game, NodeKind, RestChoice, Result, SeedSource};
 use rusqlite::Connection;
 
 #[derive(Clone)]
@@ -42,6 +43,40 @@ impl SeedSource for FixedSeed {
     }
 }
 
+/// Node commands aimed at the next layer of the open Run, as a fresh Play screen would send them.
+pub trait PlayNow {
+    /// [`Game::choose_node`] at the `node`th Node of the current layer; fails like it.
+    fn choose_node_now(&mut self, node: usize) -> Result<()>;
+    /// [`Game::choose_event`] at the `node`th Node of the current layer; fails like it.
+    fn choose_event_now(&mut self, node: usize, option: usize) -> Result<()>;
+    /// [`Game::choose_rest`] at the `node`th Node of the current layer; fails like it.
+    fn choose_rest_now(&mut self, node: usize, choice: RestChoice) -> Result<()>;
+    /// [`Game::choose_fight`] at the `node`th Node of the current layer; fails like it.
+    fn choose_fight_now(&mut self, node: usize, consumables: &[Consumable]) -> Result<()>;
+}
+
+impl PlayNow for Game {
+    fn choose_node_now(&mut self, node: usize) -> Result<()> {
+        let at = self.run()?.node(node);
+        self.choose_node(at)
+    }
+
+    fn choose_event_now(&mut self, node: usize, option: usize) -> Result<()> {
+        let at = self.run()?.node(node);
+        self.choose_event(at, option)
+    }
+
+    fn choose_rest_now(&mut self, node: usize, choice: RestChoice) -> Result<()> {
+        let at = self.run()?.node(node);
+        self.choose_rest(at, choice)
+    }
+
+    fn choose_fight_now(&mut self, node: usize, consumables: &[Consumable]) -> Result<()> {
+        let at = self.run()?.node(node);
+        self.choose_fight(at, consumables)
+    }
+}
+
 pub fn open(conn: Connection, clock: &FakeClock) -> Game {
     Game::open(conn, Box::new(clock.clone()), Box::new(FixedSeed(42))).unwrap()
 }
@@ -66,20 +101,20 @@ pub fn walk(seed: u64, layers: usize) -> Option<(Game, FakeClock)> {
         let won = (0..nodes.len()).find(|n| game.preview(*n, &[]).is_ok_and(|p| p.fight.won));
         let safe = |kind| nodes.iter().position(|n| *n == kind);
         if let Some(fight) = won {
-            game.choose_fight(fight, &[]).unwrap();
+            game.choose_fight_now(fight, &[]).unwrap();
             let freeze = game.freezes().unwrap() == 0;
             let _ = game.pick_reward(if freeze { 2 } else { 0 });
         } else if let Some(rest) = safe(NodeKind::Rest) {
-            game.choose_rest(rest, RestChoice::Heal).unwrap();
+            game.choose_rest_now(rest, RestChoice::Heal).unwrap();
         } else if let Some(shop) = safe(NodeKind::Shop) {
-            game.choose_node(shop).unwrap();
+            game.choose_node_now(shop).unwrap();
         } else {
             let event = safe(NodeKind::Event)?;
             let options = game.event(event).unwrap().options;
             let option = options
                 .iter()
                 .position(|o| o.available && o.outcome.hp >= 0)?;
-            game.choose_event(event, option).unwrap();
+            game.choose_event_now(event, option).unwrap();
         }
     }
     Some((game, clock))

@@ -2,7 +2,7 @@ mod support;
 
 use habitrogue::Schedule;
 use habitrogue::balance::{BOSS_ESSENCE, ESSENCE_PER_LAYER, GOLD_PER_ESSENCE};
-use support::{date, open_at, walk, walk_to_boss};
+use support::{PlayNow, date, open_at, walk, walk_to_boss};
 
 #[test]
 fn weeks_never_opened_pay_nothing() {
@@ -52,7 +52,7 @@ fn beating_the_boss_adds_its_bonus_when_the_run_closes() {
         })
         .unwrap();
     let gold = game.run().unwrap().gold;
-    game.choose_fight(0, &[]).unwrap();
+    game.choose_fight_now(0, &[]).unwrap();
     assert_eq!(game.essence().unwrap(), 0);
 
     clock.set("2025-03-10T04:00:00+01:00");
@@ -76,7 +76,7 @@ fn falling_pays_distance_only_at_once_and_nothing_more_on_monday() {
     game.mark_habit_done(read, date("2025-03-09")).unwrap();
     assert!(game.run().unwrap().gold >= GOLD_PER_ESSENCE);
 
-    game.choose_fight(0, &[]).unwrap();
+    game.choose_fight_now(0, &[]).unwrap();
 
     assert!(game.run().unwrap().closed);
     assert_eq!(game.essence().unwrap(), 7 * ESSENCE_PER_LAYER);
