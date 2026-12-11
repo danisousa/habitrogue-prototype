@@ -25,6 +25,10 @@ const HABITS_TAB: usize = 1;
 const RUN_TAB: usize = 2;
 const UNLOCKS_TAB: usize = 4;
 const WINDOW: usize = 8;
+#[cfg(debug_assertions)]
+const DEV_GOLD: u32 = 100;
+#[cfg(debug_assertions)]
+const DEV_ESSENCE: u32 = 25;
 const ACCENT: Color = Color::Cyan;
 const ASCII_BORDER: border::Set = border::Set {
     top_left: "+",
@@ -301,12 +305,33 @@ struct App {
     unlock_cursor: usize,
     /// Why the last Unlock purchase was refused.
     unlock_notice: Option<String>,
+    #[cfg(debug_assertions)]
+    dev: Option<Dev>,
+}
+
+/// Dev mode's clock and whether its panel is open.
+#[cfg(debug_assertions)]
+struct Dev {
+    clock: crate::dev::DevClock,
+    open: bool,
 }
 
 /// Runs the TUI until the player quits; fails on a terminal or Game error.
-pub fn run(mut game: Game) -> Result<(), Box<dyn Error>> {
+pub fn run(game: Game) -> Result<(), Box<dyn Error>> {
+    start(app(game)?)
+}
+
+/// Runs the TUI in dev mode, with the dev panel driving `clock`; fails on a terminal or Game error.
+#[cfg(debug_assertions)]
+pub fn run_dev(game: Game, clock: crate::dev::DevClock) -> Result<(), Box<dyn Error>> {
+    let mut app = app(game)?;
+    app.dev = Some(Dev { clock, open: false });
+    start(app)
+}
+
+fn app(mut game: Game) -> Result<App, Box<dyn Error>> {
     let run = game.run()?;
-    let mut app = App {
+    Ok(App {
         game,
         tab: 0,
         cursor: 0,
@@ -325,7 +350,12 @@ pub fn run(mut game: Game) -> Result<(), Box<dyn Error>> {
         unlocks: vec![],
         unlock_cursor: 0,
         unlock_notice: None,
-    };
+        #[cfg(debug_assertions)]
+        dev: None,
+    })
+}
+
+fn start(mut app: App) -> Result<(), Box<dyn Error>> {
     let mut terminal = ratatui::init();
     let result = event_loop(&mut terminal, &mut app);
     ratatui::restore();
@@ -401,6 +431,34 @@ fn handle_key(app: &mut App, code: KeyCode) -> Result<bool, Box<dyn Error>> {
         }
         return Ok(true);
     }
+    #[cfg(debug_assertions)]
+    if let Some(open) = app.dev.as_ref().map(|dev| dev.open) {
+        match code {
+            KeyCode::Char('`') => app.dev.as_mut().unwrap().open = !open,
+            KeyCode::Esc if open => app.dev.as_mut().unwrap().open = false,
+            _ if open => dev_key(app, code)?,
+            _ => return main_key(app, code),
+        }
+        return Ok(true);
+    }
+    main_key(app, code)
+}
+
+/// Applies a dev panel action: `n` next day, `c` Run close, `g` Gold, `e` Essence.
+#[cfg(debug_assertions)]
+fn dev_key(app: &mut App, code: KeyCode) -> Result<(), Box<dyn Error>> {
+    let clock = &app.dev.as_ref().unwrap().clock;
+    match code {
+        KeyCode::Char('n') => clock.jump_to(app.game.today()? + TimeDelta::days(1))?,
+        KeyCode::Char('c') => clock.jump_to(app.run.closes_on)?,
+        KeyCode::Char('g') => app.game.grant_gold(DEV_GOLD)?,
+        KeyCode::Char('e') => app.game.grant_essence(DEV_ESSENCE)?,
+        _ => {}
+    }
+    Ok(())
+}
+
+fn main_key(app: &mut App, code: KeyCode) -> Result<bool, Box<dyn Error>> {
     match code {
         KeyCode::Char('q') => return Ok(false),
         KeyCode::Tab => app.tab = (app.tab + 1) % TABS.len(),
@@ -1016,6 +1074,12 @@ fn draw(f: &mut Frame, app: &App) {
     if let Some(wizard) = &app.wizard {
         draw_wizard(f, wizard, body);
     }
+    #[cfg(debug_assertions)]
+    if let Some(dev) = app.dev.as_ref().filter(|dev| dev.open) {
+        draw_dev(f, dev, body);
+        draw_hint(f, &[("esc", "close")], keys);
+        return;
+    }
     let hint: &[(&str, &str)] = match (&app.wizard, app.tab) {
         (Some(w), _) => match w.step {
             Step::Name => &[("enter", "next"), ("esc", "cancel")],
@@ -1100,6 +1164,17 @@ fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
         Paragraph::new(vec![Line::from(names), Line::from(under)]),
         area,
     );
+    #[cfg(debug_assertions)]
+    if let Some(dev) = &app.dev {
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                " DEV ".black().on_red().bold(),
+                format!(" {}", dev_time(dev)).red(),
+            ]))
+            .alignment(Alignment::Center),
+            area,
+        );
+    }
     f.render_widget(
         Paragraph::new(Line::from(vec![
             "Gold ".dark_gray(),
@@ -1351,6 +1426,42 @@ fn draw_wizard(f: &mut Frame, wizard: &Wizard, area: Rect) {
             .block(block),
         popup,
     );
+}
+
+#[cfg(debug_assertions)]
+fn dev_time(dev: &Dev) -> String {
+    use habitrogue::Clock;
+    dev.clock.now().format("%a %d %b %H:%M").to_string()
+}
+
+#[cfg(debug_assertions)]
+fn draw_dev(f: &mut Frame, dev: &Dev, area: Rect) {
+    let [popup] = Layout::vertical([Constraint::Length(10)])
+        .flex(Flex::Center)
+        .areas(area);
+    let [popup] = Layout::horizontal([Constraint::Length(40)])
+        .flex(Flex::Center)
+        .areas(popup);
+    f.render_widget(Clear, popup);
+    let action = |key: &'static str, label: String| {
+        Line::from(vec![
+            format!(" {key} ").black().on_dark_gray(),
+            format!(" {label}").into(),
+        ])
+    };
+    let lines = vec![
+        Line::from(vec!["Now ".dark_gray(), dev_time(dev).red().bold()]),
+        Line::from(""),
+        action("n", "Next day, 04:00".into()),
+        action("c", "Run close, Monday 04:00".into()),
+        action("g", format!("+{DEV_GOLD} Gold")),
+        action("e", format!("+{DEV_ESSENCE} Essence")),
+    ];
+    let block = Block::bordered()
+        .border_set(ASCII_BORDER)
+        .border_style(Style::new().fg(Color::Red))
+        .title(" Dev ");
+    f.render_widget(Paragraph::new(lines).block(block), popup);
 }
 
 fn draw_hint(f: &mut Frame, pairs: &[(&str, &str)], area: Rect) {

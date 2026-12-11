@@ -421,7 +421,17 @@ impl Store {
         Ok(())
     }
 
-    /// The Essence balance: paid by closed Runs minus spent on Unlocks.
+    /// Dev mode only: records Essence tied to no Run.
+    #[cfg(debug_assertions)]
+    pub fn grant_essence(&self, amount: u32, recorded_at: DateTime<Utc>) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO essence_ledger (run_id, amount, recorded_at) VALUES (NULL, ?1, ?2)",
+            (amount, recorded_at),
+        )?;
+        Ok(())
+    }
+
+    /// The Essence balance: paid by closed Runs and granted, minus spent on Unlocks.
     pub fn essence(&self) -> Result<u32> {
         self.conn.query_row(
             "SELECT (SELECT COALESCE(SUM(amount), 0) FROM essence_ledger)
