@@ -3,7 +3,7 @@
 use chrono::NaiveDate;
 
 use crate::balance;
-use crate::fight::{self, Consumable, Enemy, Fighter, Item};
+use crate::fight::{self, Consumable, Enemy, Fighter, Item, Trait};
 use crate::{Goods, NodeKind, Outcome, Reward};
 
 /// Steps left today: one accrues per Game date from `opened_on`, banked up to [`balance::STEP_CAP`], minus those spent on `played_on` dates.
@@ -49,10 +49,10 @@ pub fn hero_hp(seed: u64, played: &[Played]) -> u32 {
                 let outcome = play.event.unwrap();
                 hp = hp.saturating_add_signed(outcome.hp).min(balance::HERO_HP)
             }
-            NodeKind::Fight => {
+            NodeKind::Fight | NodeKind::Boss => {
                 hp = fight::resolve(
                     &hero(hp),
-                    &enemy(seed, layer, play.node),
+                    &foe(seed, &map, layer, play.node),
                     &play.items,
                     &play.consumables,
                 )
@@ -108,6 +108,32 @@ pub fn enemy(seed: u64, layer: usize, node: usize) -> Enemy {
         name,
         stats: Fighter { hp, atk, def },
         traits: vec![trait_],
+    }
+}
+
+/// The enemy at the fight or Boss Node at `node` in `layer` of `map`, drawn from `seed`.
+pub fn foe(seed: u64, map: &[Vec<NodeKind>], layer: usize, node: usize) -> Enemy {
+    if map[layer][node] == NodeKind::Boss {
+        boss(seed)
+    } else {
+        enemy(seed, layer, node)
+    }
+}
+
+/// The Boss of the map for `seed`: one of [`balance::BOSSES`] with 2 or 3 distinct Traits.
+pub fn boss(seed: u64) -> Enemy {
+    let mut rng = Rng(seed ^ 0x2545_F491_4F6C_DD1D);
+    let (name, hp, atk, def) = balance::BOSSES[rng.below(balance::BOSSES.len() as u64) as usize];
+    let all = [Trait::Fast, Trait::Armoured, Trait::Thorns];
+    let count = 2 + rng.below(2) as usize;
+    Enemy {
+        name,
+        stats: Fighter { hp, atk, def },
+        traits: rng
+            .sample(all.len(), count)
+            .into_iter()
+            .map(|t| all[t])
+            .collect(),
     }
 }
 

@@ -102,6 +102,14 @@ fn trait_name(t: Trait) -> &'static str {
     }
 }
 
+fn traits_label(traits: &[Trait]) -> String {
+    traits
+        .iter()
+        .map(|t| trait_name(*t))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn trait_sentence(t: Trait) -> String {
     match t {
         Trait::Fast => "Fast: it strikes first.".to_string(),
@@ -280,6 +288,7 @@ struct App {
     quests: Vec<QuestRow>,
     run: RunView,
     freezes: u32,
+    essence: u32,
     play: Option<Play>,
     /// The Preview of each Node in the next layer, for fight Nodes only.
     previews: Vec<Option<Preview>>,
@@ -303,6 +312,7 @@ pub fn run(mut game: Game) -> Result<(), Box<dyn Error>> {
         quests: vec![],
         run,
         freezes: 0,
+        essence: 0,
         play: None,
         previews: vec![],
         shop: None,
@@ -325,6 +335,7 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<(), Box<d
         }
         app.run = run;
         app.freezes = app.game.freezes()?;
+        app.essence = app.game.essence()?;
         // Freezes spent at 04:00 change which options an open event allows.
         if let Some(Play::Event { node, event, .. }) = &mut app.play {
             *event = app.game.event(*node)?;
@@ -726,7 +737,12 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
         KeyCode::Esc => None,
         KeyCode::Left | KeyCode::Char('h') => Some(Play::Choose(cursor.saturating_sub(1))),
         KeyCode::Right | KeyCode::Char('l') => Some(Play::Choose((cursor + 1).min(choices - 1))),
-        KeyCode::Enter if app.run.map[app.run.layer][cursor] == NodeKind::Fight => {
+        KeyCode::Enter
+            if matches!(
+                app.run.map[app.run.layer][cursor],
+                NodeKind::Fight | NodeKind::Boss
+            ) =>
+        {
             Some(Play::Fight {
                 node: cursor,
                 preview: app.game.preview(cursor, &[])?,
@@ -1053,6 +1069,8 @@ fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
             app.run.gold.to_string().yellow().bold(),
             "   HP ".dark_gray(),
             hp(&app.run).red().bold(),
+            "   Essence ".dark_gray(),
+            app.essence.to_string().magenta().bold(),
             " ".into(),
         ]))
         .alignment(Alignment::Right),
@@ -1338,8 +1356,16 @@ fn draw_progress(f: &mut Frame, run: &RunView, area: Rect) {
     spans.push(format!("   Steps {}", run.steps).dark_gray());
     spans.push("   HP ".dark_gray());
     spans.push(hp(run).red().bold());
+    let boss = Line::from(
+        format!(
+            "Boss: {} ({})",
+            run.boss.name,
+            traits_label(&run.boss.traits)
+        )
+        .magenta(),
+    );
     f.render_widget(
-        Paragraph::new(Line::from(spans)).alignment(Alignment::Center),
+        Paragraph::new(vec![Line::from(spans), boss]).alignment(Alignment::Center),
         area,
     );
 }
@@ -1397,6 +1423,21 @@ fn draw_run(f: &mut Frame, run: &RunView, area: Rect) {
             spans.push("<- Hero".fg(ACCENT).bold());
         }
         lines.push(Line::from(spans));
+    }
+    lines.push(Line::from(""));
+    let boss = &run.boss;
+    lines.push(Line::from(
+        format!(
+            "  Boss   {}   HP {}   ATK {}   DEF {}",
+            boss.name, boss.stats.hp, boss.stats.atk, boss.stats.def
+        )
+        .magenta()
+        .bold(),
+    ));
+    for t in &boss.traits {
+        lines.push(Line::from(
+            format!("         {}", trait_sentence(*t)).yellow(),
+        ));
     }
     lines.push(Line::from(""));
     lines.push(Line::from(
@@ -1484,18 +1525,10 @@ fn draw_choose(f: &mut Frame, app: &App, cursor: usize, area: Rect) {
                 Line::from(format!("heal up to {} HP", balance::REST_HEAL).green()),
                 Line::from("or upgrade an Item".dark_gray()),
             ],
-            NodeKind::Fight => match &app.previews[i] {
+            NodeKind::Fight | NodeKind::Boss => match &app.previews[i] {
                 Some(p) => vec![
                     Line::from(p.enemy.name.bold()),
-                    Line::from(
-                        p.enemy
-                            .traits
-                            .iter()
-                            .map(|t| trait_name(*t))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                            .yellow(),
-                    ),
+                    Line::from(traits_label(&p.enemy.traits).yellow()),
                     Line::from(""),
                     if p.fight.won {
                         Line::from(
@@ -1518,7 +1551,6 @@ fn draw_choose(f: &mut Frame, app: &App, cursor: usize, area: Rect) {
                 Line::from("a choice with".dark_gray()),
                 Line::from("a known outcome".dark_gray()),
             ],
-            _ => vec![Line::from(""), Line::from("not open yet".dark_gray())],
         };
         card(f, cards[i], *kind, body, i == cursor);
     }
@@ -1793,7 +1825,8 @@ fn draw_fight(
     let [stage, _, stats, _, bottom] = Layout::vertical([
         Constraint::Length(6),
         Constraint::Length(1),
-        Constraint::Length(5),
+        // Name, HP and ATK/DEF, then one line per Trait, up to the Boss's three.
+        Constraint::Length(6),
         Constraint::Length(1),
         Constraint::Min(0),
     ])
