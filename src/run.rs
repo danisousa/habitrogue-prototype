@@ -64,14 +64,21 @@ pub fn hero_hp(seed: u64, played: &[Played]) -> u32 {
     hp
 }
 
-/// The stock of the shop Node at `node` in `layer` of the map for `seed`: distinct Items, then distinct Consumables.
-pub fn shop(seed: u64, layer: usize, node: usize) -> Vec<Goods> {
+/// What a Run's generation draws from: the base content plus the Unlocks owned when it opened.
+pub struct Pool {
+    pub items: Vec<Item>,
+    /// Events by their position in [`balance::EVENTS`].
+    pub events: Vec<usize>,
+}
+
+/// The stock of the shop Node at `node` in `layer` of the map for `seed`: distinct Items from `pool`, then distinct Consumables.
+pub fn shop(seed: u64, pool: &Pool, layer: usize, node: usize) -> Vec<Goods> {
     let mut rng = Rng(seed ^ ((layer * 8 + node + 1) as u64).wrapping_mul(0xA24B_AED4_963E_E407));
-    let items = rng.sample(balance::ITEMS.len(), balance::SHOP_ITEMS);
+    let items = rng.sample(pool.items.len(), balance::SHOP_ITEMS);
     let consumables = rng.sample(balance::CONSUMABLES.len(), balance::SHOP_CONSUMABLES);
     items
         .into_iter()
-        .map(|i| Goods::Item(balance::ITEMS[i].0))
+        .map(|i| Goods::Item(pool.items[i]))
         .chain(
             consumables
                 .into_iter()
@@ -80,10 +87,10 @@ pub fn shop(seed: u64, layer: usize, node: usize) -> Vec<Goods> {
         .collect()
 }
 
-/// The rewards of the fight Node at `node` in `layer` of the map for `seed`: an Item, a Consumable and a Freeze.
-pub fn rewards(seed: u64, layer: usize, node: usize) -> Vec<Reward> {
+/// The rewards of the fight Node at `node` in `layer` of the map for `seed`: an Item from `pool`, a Consumable and a Freeze.
+pub fn rewards(seed: u64, pool: &Pool, layer: usize, node: usize) -> Vec<Reward> {
     let mut rng = Rng(seed ^ ((layer * 8 + node + 1) as u64).wrapping_mul(0x9FB2_1C65_1E98_DF25));
-    let item = balance::ITEMS[rng.below(balance::ITEMS.len() as u64) as usize].0;
+    let item = pool.items[rng.below(pool.items.len() as u64) as usize];
     let consumable = balance::CONSUMABLES[rng.below(balance::CONSUMABLES.len() as u64) as usize].0;
     vec![
         Reward::Item(item),
@@ -92,10 +99,10 @@ pub fn rewards(seed: u64, layer: usize, node: usize) -> Vec<Reward> {
     ]
 }
 
-/// The event of the event Node at `node` in `layer` of the map for `seed`, as its position in [`balance::EVENTS`].
-pub fn event(seed: u64, layer: usize, node: usize) -> usize {
+/// The event of the event Node at `node` in `layer` of the map for `seed`, drawn from `pool`, as its position in [`balance::EVENTS`].
+pub fn event(seed: u64, pool: &Pool, layer: usize, node: usize) -> usize {
     let mut rng = Rng(seed ^ ((layer * 8 + node + 1) as u64).wrapping_mul(0xE703_7ED1_A0B4_28DB));
-    rng.below(balance::EVENTS.len() as u64) as usize
+    pool.events[rng.below(pool.events.len() as u64) as usize]
 }
 
 /// The enemy of the fight Node at `node` in `layer` of the map for `seed`, from [`balance::ENEMIES`].

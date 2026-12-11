@@ -7,7 +7,7 @@ use chrono::{Datelike, NaiveDate, TimeDelta, Weekday, WeekdaySet};
 use habitrogue::fight::{Consumable, Fight, Item, Trait};
 use habitrogue::{
     Game, Goods, HabitId, HabitRow, NodeKind, NodeRef, Offer, Outcome, Preview, QuestId, QuestRow,
-    QuestSize, RestChoice, Reward, RunView, Schedule, balance,
+    QuestSize, RestChoice, Reward, RunView, Schedule, Unlock, UnlockRow, balance,
 };
 use ratatui::{
     DefaultTerminal, Frame,
@@ -23,6 +23,7 @@ const TABS: [&str; 5] = ["Today", "Habits", "Run", "Pet", "Unlocks"];
 const TODAY_TAB: usize = 0;
 const HABITS_TAB: usize = 1;
 const RUN_TAB: usize = 2;
+const UNLOCKS_TAB: usize = 4;
 const WINDOW: usize = 8;
 const ACCENT: Color = Color::Cyan;
 const ASCII_BORDER: border::Set = border::Set {
@@ -296,6 +297,10 @@ struct App {
     shop: Option<Vec<Offer>>,
     /// The rewards of the fight the Hero just won, while none is picked.
     rewards: Option<Vec<Reward>>,
+    unlocks: Vec<UnlockRow>,
+    unlock_cursor: usize,
+    /// Why the last Unlock purchase was refused.
+    unlock_notice: Option<String>,
 }
 
 /// Runs the TUI until the player quits; fails on a terminal or Game error.
@@ -317,6 +322,9 @@ pub fn run(mut game: Game) -> Result<(), Box<dyn Error>> {
         previews: vec![],
         shop: None,
         rewards: None,
+        unlocks: vec![],
+        unlock_cursor: 0,
+        unlock_notice: None,
     };
     let mut terminal = ratatui::init();
     let result = event_loop(&mut terminal, &mut app);
@@ -336,6 +344,7 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<(), Box<d
         app.run = run;
         app.freezes = app.game.freezes()?;
         app.essence = app.game.essence()?;
+        app.unlocks = app.game.unlocks()?;
         // Freezes spent at 04:00 change which options an open event allows.
         if let Some(Play::Event { at, event, .. }) = &mut app.play {
             *event = app.game.event(at.node())?;
@@ -413,6 +422,7 @@ fn handle_key(app: &mut App, code: KeyCode) -> Result<bool, Box<dyn Error>> {
             })
         }
         _ if app.tab == HABITS_TAB => habits_key(app, code)?,
+        _ if app.tab == UNLOCKS_TAB => unlocks_key(app, code)?,
         _ => {}
     }
     Ok(true)
@@ -477,6 +487,25 @@ fn habits_key(app: &mut App, code: KeyCode) -> Result<(), Box<dyn Error>> {
                     Err(habitrogue::Error::NotRepairable | habitrogue::Error::NoFreeze) => {}
                     result => result?,
                 }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn unlocks_key(app: &mut App, code: KeyCode) -> Result<(), Box<dyn Error>> {
+    match code {
+        KeyCode::Up | KeyCode::Char('k') => app.unlock_cursor = app.unlock_cursor.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') => {
+            app.unlock_cursor = (app.unlock_cursor + 1).min(app.unlocks.len() - 1)
+        }
+        KeyCode::Enter | KeyCode::Char(' ') => {
+            app.unlock_notice = match app.game.buy_unlock(app.unlock_cursor) {
+                Err(e @ (habitrogue::Error::NotEnoughEssence | habitrogue::Error::SoldOut)) => {
+                    Some(e.to_string())
+                }
+                result => result.map(|_| None)?,
             }
         }
         _ => {}
@@ -981,6 +1010,7 @@ fn draw(f: &mut Frame, app: &App) {
         TODAY_TAB => draw_today(f, &app.run, body),
         HABITS_TAB => draw_habits(f, app, body),
         RUN_TAB => draw_run(f, &app.run, body),
+        UNLOCKS_TAB => draw_unlocks(f, app, body),
         _ => {}
     }
     if let Some(wizard) = &app.wizard {
@@ -1046,6 +1076,7 @@ fn draw(f: &mut Frame, app: &App) {
         (None, TODAY_TAB | RUN_TAB) if can_play(&app.run) => {
             &[("tab", "sections"), ("p", "play"), ("q", "quit")]
         }
+        (None, UNLOCKS_TAB) => &[("up/down", "move"), ("enter", "buy"), ("tab", "sections")],
         (None, _) => &[("tab", "sections"), ("q", "quit")],
     };
     draw_hint(f, hint, keys);
@@ -1938,7 +1969,11 @@ fn draw_fight(
             .iter()
             .map(|h| {
                 if !h.by_hero {
-                    return Line::from(format!("{} hits you for {}", enemy.name, h.damage).red());
+                    let mut text = format!("{} hits you for {}", enemy.name, h.damage);
+                    if h.spikes > 0 {
+                        text.push_str(&format!("  (your spikes deal {} back)", h.spikes));
+                    }
+                    return Line::from(text.red());
                 }
                 let mut text = if h.damage == 0 {
                     format!("Your hit glances off {}", enemy.name)
@@ -1968,6 +2003,46 @@ fn draw_fight(
         )],
     };
     f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), bottom);
+}
+
+fn draw_unlocks(f: &mut Frame, app: &App, area: Rect) {
+    let mut lines = vec![
+        Line::from(vec![
+            "Unlocks".bold(),
+            "   bought before a Run's first Node join it, otherwise the next Run".dark_gray(),
+        ]),
+        Line::from(""),
+    ];
+    for (i, row) in app.unlocks.iter().enumerate() {
+        let selected = i == app.unlock_cursor;
+        let name = format!("{:<22}", row.unlock.name());
+        let effect = match row.unlock {
+            Unlock::Item(item) => item_effect(item),
+            Unlock::Event(name) => {
+                let (_, text, _) = balance::EVENTS.iter().find(|e| e.0 == name).unwrap();
+                format!("Event: {text}")
+            }
+        };
+        lines.push(Line::from(vec![
+            if selected {
+                " > ".fg(ACCENT)
+            } else {
+                "   ".into()
+            },
+            if selected { name.bold() } else { name.into() },
+            if row.owned {
+                format!("{:>12}   ", "owned").dark_gray()
+            } else {
+                format!("{:>4} Essence   ", row.price).magenta()
+            },
+            effect.dark_gray(),
+        ]));
+    }
+    if let Some(notice) = &app.unlock_notice {
+        lines.push(Line::from(""));
+        lines.push(Line::from(format!("   {notice}.").red()));
+    }
+    f.render_widget(Paragraph::new(lines), area);
 }
 
 fn consumables_label(consumables: &[(Consumable, u32)]) -> String {
@@ -2000,6 +2075,19 @@ fn item_effect(item: Item) -> String {
         Item::ThickGlovesPlus => format!(
             "Item: thorns never prick you, +{} DEF",
             balance::THICK_GLOVES_PLUS_DEF
+        ),
+        Item::SpikedMail => format!(
+            "Item: each hit you take deals {} back",
+            balance::SPIKED_MAIL_DAMAGE
+        ),
+        Item::SpikedMailPlus => format!(
+            "Item: each hit you take deals {} back",
+            balance::SPIKED_MAIL_PLUS_DAMAGE
+        ),
+        Item::HuntersCharm => "Item: armour never stops your first hit".to_string(),
+        Item::HuntersCharmPlus => format!(
+            "Item: armour never stops your first hit, +{} ATK",
+            balance::HUNTERS_CHARM_PLUS_ATK
         ),
     }
 }

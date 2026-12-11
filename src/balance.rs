@@ -1,7 +1,7 @@
 //! Balance: every tunable number of the game, in one place.
 
 use crate::fight::{Consumable, Item, Trait};
-use crate::{NodeKind, Outcome, QuestSize};
+use crate::{NodeKind, Outcome, QuestSize, Unlock};
 
 /// Gold a Habit completion pays at Streak 0.
 pub const HABIT_BASE_GOLD: u32 = 10;
@@ -50,16 +50,31 @@ pub const BUCKLER_PLUS_DEF: u32 = 2;
 pub const SWIFT_BOOTS_PLUS_ATK: u32 = 1;
 /// DEF Thick gloves+ add on top of blocking Thorns.
 pub const THICK_GLOVES_PLUS_DEF: u32 = 1;
+/// Damage Spiked mail deals back for each enemy hit that lands.
+pub const SPIKED_MAIL_DAMAGE: u32 = 1;
+/// Damage Spiked mail+ deals back for each enemy hit that lands.
+pub const SPIKED_MAIL_PLUS_DAMAGE: u32 = 2;
+/// ATK a Hunter's charm+ adds on top of piercing Armoured.
+pub const HUNTERS_CHARM_PLUS_ATK: u32 = 1;
 /// ATK a Whetstone adds for one fight.
 pub const WHETSTONE_ATK: u32 = 3;
 /// HP a Healing draught heals before a fight.
 pub const HEALING_DRAUGHT_HP: u32 = 10;
-/// Every Item a shop can stock, with its price in Gold.
-pub const ITEMS: [(Item, u32); 4] = [
+/// Every Item a shop can stock, with its price in Gold; those in [`UNLOCKS`] only once owned.
+pub const ITEMS: [(Item, u32); 6] = [
     (Item::IronSword, 50),
     (Item::Buckler, 40),
     (Item::SwiftBoots, 35),
     (Item::ThickGloves, 35),
+    (Item::SpikedMail, 40),
+    (Item::HuntersCharm, 35),
+];
+/// Every Unlock with its price in Essence.
+pub const UNLOCKS: [(Unlock, u32); 4] = [
+    (Unlock::Item(Item::SpikedMail), 25),
+    (Unlock::Item(Item::HuntersCharm), 25),
+    (Unlock::Event("The lost pilgrim"), 15),
+    (Unlock::Event("The trapper's cache"), 15),
 ];
 /// Every Consumable a shop can stock, with its price in Gold.
 pub const CONSUMABLES: [(Consumable, u32); 3] = [
@@ -101,8 +116,8 @@ pub type EventDef = (
     &'static [(&'static str, Outcome)],
 );
 
-/// Every event an event Node can draw.
-pub const EVENTS: [EventDef; 4] = [
+/// Every event an event Node can draw; those in [`UNLOCKS`] only once owned.
+pub const EVENTS: [EventDef; 6] = [
     (
         "The humming shrine",
         "A cracked shrine hums in the reeds.",
@@ -143,6 +158,28 @@ pub const EVENTS: [EventDef; 4] = [
                 "Take the satchel",
                 Outcome::NOTHING.gain(&[Consumable::HealingDraught, Consumable::AcidFlask]),
             ),
+        ],
+    ),
+    (
+        "The lost pilgrim",
+        "A limping pilgrim asks for something to ease the pain.",
+        &[
+            (
+                "Give a Healing draught",
+                Outcome::spend(Consumable::HealingDraught).freezes(1),
+            ),
+            ("Walk on", Outcome::NOTHING),
+        ],
+    ),
+    (
+        "The trapper's cache",
+        "A trapper's box hangs from a branch, wired with a snare.",
+        &[
+            (
+                "Pry it open",
+                Outcome::hp(-4).gain(&[Consumable::Whetstone, Consumable::AcidFlask]),
+            ),
+            ("Walk on", Outcome::NOTHING),
         ],
     ),
 ];

@@ -32,6 +32,14 @@ pub enum Item {
     SwiftBootsPlus,
     /// Like [`Item::ThickGloves`], and adds [`balance::THICK_GLOVES_PLUS_DEF`] to the Hero's DEF.
     ThickGlovesPlus,
+    /// Every enemy hit that lands deals [`balance::SPIKED_MAIL_DAMAGE`] back to the enemy.
+    SpikedMail,
+    /// The Hero's first hit is not cancelled by [`Trait::Armoured`].
+    HuntersCharm,
+    /// Like [`Item::SpikedMail`], dealing [`balance::SPIKED_MAIL_PLUS_DAMAGE`] back instead.
+    SpikedMailPlus,
+    /// Like [`Item::HuntersCharm`], and adds [`balance::HUNTERS_CHARM_PLUS_ATK`] to the Hero's ATK.
+    HuntersCharmPlus,
 }
 
 impl Item {
@@ -46,6 +54,10 @@ impl Item {
             Item::BucklerPlus => "Buckler+",
             Item::SwiftBootsPlus => "Swift boots+",
             Item::ThickGlovesPlus => "Thick gloves+",
+            Item::SpikedMail => "Spiked mail",
+            Item::HuntersCharm => "Hunter's charm",
+            Item::SpikedMailPlus => "Spiked mail+",
+            Item::HuntersCharmPlus => "Hunter's charm+",
         }
     }
 
@@ -56,6 +68,8 @@ impl Item {
             Item::Buckler => Some(Item::BucklerPlus),
             Item::SwiftBoots => Some(Item::SwiftBootsPlus),
             Item::ThickGloves => Some(Item::ThickGlovesPlus),
+            Item::SpikedMail => Some(Item::SpikedMailPlus),
+            Item::HuntersCharm => Some(Item::HuntersCharmPlus),
             _ => None,
         }
     }
@@ -107,6 +121,8 @@ pub struct Hit {
     pub damage: u32,
     /// HP the Hero lost to [`Trait::Thorns`] on this hit.
     pub thorns: u32,
+    /// HP the enemy lost to [`Item::SpikedMail`] on this hit.
+    pub spikes: u32,
     pub hero_hp: u32,
     pub enemy_hp: u32,
 }
@@ -132,7 +148,8 @@ pub fn equip(hero: &Fighter, items: &[Item]) -> Fighter {
         atk: hero.atk
             + balance::IRON_SWORD_ATK * count(Item::IronSword)
             + balance::IRON_SWORD_PLUS_ATK * count(Item::IronSwordPlus)
-            + balance::SWIFT_BOOTS_PLUS_ATK * count(Item::SwiftBootsPlus),
+            + balance::SWIFT_BOOTS_PLUS_ATK * count(Item::SwiftBootsPlus)
+            + balance::HUNTERS_CHARM_PLUS_ATK * count(Item::HuntersCharmPlus),
         def: hero.def
             + balance::BUCKLER_DEF * count(Item::Buckler)
             + balance::BUCKLER_PLUS_DEF * count(Item::BucklerPlus)
@@ -158,11 +175,19 @@ pub fn resolve(hero: &Fighter, enemy: &Enemy, items: &[Item], consumables: &[Con
     let thorny = enemy.traits.contains(&Trait::Thorns) && !carries(items, Item::ThickGloves);
     let (mut hero_hp, mut enemy_hp) = (hero.hp, enemy.stats.hp);
     let mut by_hero = !enemy.traits.contains(&Trait::Fast) || carries(items, Item::SwiftBoots);
-    let mut armour =
-        enemy.traits.contains(&Trait::Armoured) && !consumables.contains(&Consumable::AcidFlask);
+    let mut armour = enemy.traits.contains(&Trait::Armoured)
+        && !consumables.contains(&Consumable::AcidFlask)
+        && !carries(items, Item::HuntersCharm);
+    let spiked = if items.contains(&Item::SpikedMailPlus) {
+        balance::SPIKED_MAIL_PLUS_DAMAGE
+    } else if items.contains(&Item::SpikedMail) {
+        balance::SPIKED_MAIL_DAMAGE
+    } else {
+        0
+    };
     let mut hits = vec![];
     while hero_hp > 0 && enemy_hp > 0 {
-        let mut thorns = 0;
+        let (mut thorns, mut spikes) = (0, 0);
         let damage = if by_hero {
             let damage = if armour {
                 armour = false;
@@ -179,12 +204,15 @@ pub fn resolve(hero: &Fighter, enemy: &Enemy, items: &[Item], consumables: &[Con
         } else {
             let damage = damage(enemy.stats.atk, hero.def);
             hero_hp = hero_hp.saturating_sub(damage);
+            spikes = spiked.min(enemy_hp);
+            enemy_hp -= spikes;
             damage
         };
         hits.push(Hit {
             by_hero,
             damage,
             thorns,
+            spikes,
             hero_hp,
             enemy_hp,
         });
