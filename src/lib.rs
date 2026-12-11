@@ -792,7 +792,10 @@ impl Game {
         let today = self.today()?;
         let plays = self.store.plays(run.id)?;
         // The Run may have closed on Monday 04:00 since the caller opened it.
-        if today >= run.closes_on || self.state(run)?.hp == 0 {
+        if today >= run.closes_on {
+            return Err(Error::Stale);
+        }
+        if self.state(run)?.hp == 0 {
             return Err(Error::RunClosed);
         }
         if steps_left(run, &plays, today) == 0 {

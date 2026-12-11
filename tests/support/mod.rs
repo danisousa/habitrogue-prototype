@@ -45,9 +45,13 @@ impl SeedSource for FixedSeed {
 
 /// Node commands aimed at the next layer of the open Run, as a fresh Play screen would send them.
 pub trait PlayNow {
+    /// [`Game::choose_node`] at the `node`th Node of the current layer; fails like it.
     fn choose_node_now(&mut self, node: usize) -> Result<()>;
+    /// [`Game::choose_event`] at the `node`th Node of the current layer; fails like it.
     fn choose_event_now(&mut self, node: usize, option: usize) -> Result<()>;
+    /// [`Game::choose_rest`] at the `node`th Node of the current layer; fails like it.
     fn choose_rest_now(&mut self, node: usize, choice: RestChoice) -> Result<()>;
+    /// [`Game::choose_fight`] at the `node`th Node of the current layer; fails like it.
     fn choose_fight_now(&mut self, node: usize, consumables: &[Consumable]) -> Result<()>;
 }
 
