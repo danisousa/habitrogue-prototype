@@ -2,7 +2,7 @@ mod support;
 
 use habitrogue::balance::REST_HEAL;
 use habitrogue::{Error, Game, NodeKind, RestChoice, Schedule};
-use support::{FakeClock, date, open_with_seed};
+use support::{FakeClock, PlayNow, date, open_with_seed};
 
 /// A Game installed on a Monday whose first layer offers a fight.
 fn open_with_fight() -> (Game, FakeClock, usize) {
@@ -22,7 +22,7 @@ fn committing_a_fight_ends_exactly_as_its_preview_said() {
     let preview = game.preview(fight, &[]).unwrap();
     assert!(preview.fight.won);
 
-    game.choose_node(fight).unwrap();
+    game.choose_node_now(fight).unwrap();
 
     let run = game.run().unwrap();
     assert_eq!(run.hero.hp, preview.fight.hero_hp);
@@ -37,7 +37,7 @@ fn winning_a_fight_pays_no_gold() {
     let before = game.run().unwrap().gold;
     assert!(game.preview(fight, &[]).unwrap().fight.won);
 
-    game.choose_node(fight).unwrap();
+    game.choose_node_now(fight).unwrap();
 
     assert_eq!(game.run().unwrap().gold, before);
 }
@@ -90,9 +90,9 @@ fn walk_to_a_losing_fight() -> (Game, FakeClock, usize) {
                 return (game, clock, losing);
             }
             if let Some(rest) = nodes.iter().position(|n| *n == NodeKind::Rest) {
-                game.choose_rest(rest, RestChoice::Heal).unwrap();
+                game.choose_rest_now(rest, RestChoice::Heal).unwrap();
             } else if let Some(fight) = previews.iter().position(|p| p.is_some()) {
-                game.choose_node(fight).unwrap();
+                game.choose_node_now(fight).unwrap();
             } else {
                 break;
             }
@@ -106,14 +106,14 @@ fn losing_a_fight_closes_the_run_until_next_monday() {
     let (mut game, clock, losing) = walk_to_a_losing_fight();
     let layer = game.run().unwrap().layer;
 
-    game.choose_node(losing).unwrap();
+    game.choose_node_now(losing).unwrap();
 
     let run = game.run().unwrap();
     assert!(run.closed);
     assert_eq!(run.hero.hp, 0);
     assert_eq!(run.layer, layer + 1);
     clock.set("2025-03-09T10:00:00+01:00");
-    assert!(matches!(game.choose_node(0), Err(Error::RunClosed)));
+    assert!(matches!(game.choose_node_now(0), Err(Error::RunClosed)));
     assert!(game.run().unwrap().closed);
 
     clock.set("2025-03-10T10:00:00+01:00");
@@ -134,11 +134,11 @@ fn resting_after_a_fight_heals_the_lost_hp_up_to_the_rest_heal() {
         ) else {
             continue;
         };
-        game.choose_node(fight).unwrap();
+        game.choose_node_now(fight).unwrap();
         let hurt = game.run().unwrap().hero;
         clock.set("2025-03-04T10:00:00+01:00");
 
-        game.choose_rest(rest, RestChoice::Heal).unwrap();
+        game.choose_rest_now(rest, RestChoice::Heal).unwrap();
 
         let healed = game.run().unwrap().hero.hp;
         assert!(hurt.hp < hurt.max_hp);

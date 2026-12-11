@@ -1,7 +1,7 @@
 mod support;
 
 use habitrogue::{Error, RestChoice};
-use support::{open_with_seed, walk_to_boss};
+use support::{PlayNow, open_with_seed, walk_to_boss};
 
 #[test]
 fn no_node_can_be_chosen_once_the_boss_was_fought() {
@@ -13,15 +13,18 @@ fn no_node_can_be_chosen_once_the_boss_was_fought() {
                 (fight.won == won).then_some((game, clock))
             })
             .unwrap();
-        game.choose_fight(0, &[]).unwrap();
+        game.choose_fight_now(0, &[]).unwrap();
 
-        assert!(matches!(game.choose_fight(0, &[]), Err(Error::RunClosed)));
-        assert!(matches!(game.choose_node(0), Err(Error::RunClosed)));
         assert!(matches!(
-            game.choose_rest(0, RestChoice::Heal),
+            game.choose_fight_now(0, &[]),
             Err(Error::RunClosed)
         ));
-        assert!(matches!(game.choose_event(0, 0), Err(Error::RunClosed)));
+        assert!(matches!(game.choose_node_now(0), Err(Error::RunClosed)));
+        assert!(matches!(
+            game.choose_rest_now(0, RestChoice::Heal),
+            Err(Error::RunClosed)
+        ));
+        assert!(matches!(game.choose_event_now(0, 0), Err(Error::RunClosed)));
         assert!(matches!(game.preview(0, &[]), Err(Error::RunClosed)));
         assert!(matches!(game.event(0), Err(Error::RunClosed)));
     }
@@ -35,7 +38,7 @@ fn the_boss_is_fought_as_the_last_node_exactly_as_its_preview_said() {
 
     let preview = game.preview(0, &[]).unwrap();
     assert_eq!(preview.enemy, run.boss);
-    game.choose_fight(0, &[]).unwrap();
+    game.choose_fight_now(0, &[]).unwrap();
 
     let run = game.run().unwrap();
     assert_eq!(run.layer, 7);

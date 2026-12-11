@@ -3,7 +3,7 @@ mod support;
 use habitrogue::balance::IRON_SWORD_ATK;
 use habitrogue::fight::{Consumable, Item};
 use habitrogue::{Error, Game, Goods, NodeKind, Schedule};
-use support::{FakeClock, date, open_with_seed};
+use support::{FakeClock, PlayNow, date, open_with_seed};
 
 /// A Game standing at a first-layer shop that stocks `wanted`, with a fight in the second layer and Gold to spend.
 fn at_a_shop_selling(wanted: Goods) -> (Game, FakeClock, usize, usize) {
@@ -16,7 +16,7 @@ fn at_a_shop_selling(wanted: Goods) -> (Game, FakeClock, usize, usize) {
         ) else {
             continue;
         };
-        game.choose_node(shop).unwrap();
+        game.choose_node_now(shop).unwrap();
         let Some(offer) = game.shop().unwrap().iter().position(|o| o.goods == wanted) else {
             continue;
         };
@@ -61,7 +61,8 @@ fn toggling_a_consumable_updates_the_preview_and_committing_spends_only_it() {
     let sharpened = game.preview(fight, &[Consumable::Whetstone]).unwrap();
     assert_ne!(plain.fight, sharpened.fight);
 
-    game.choose_fight(fight, &[Consumable::Whetstone]).unwrap();
+    game.choose_fight_now(fight, &[Consumable::Whetstone])
+        .unwrap();
 
     let run = game.run().unwrap();
     assert_eq!(run.hero.hp, sharpened.fight.hero_hp);
@@ -80,7 +81,7 @@ fn committing_a_consumable_the_hero_does_not_hold_is_refused() {
         at_a_shop_selling(Goods::Consumable(Consumable::Whetstone));
     clock.set("2025-03-04T10:00:00+01:00");
 
-    let refused = game.choose_fight(fight, &[Consumable::Whetstone]);
+    let refused = game.choose_fight_now(fight, &[Consumable::Whetstone]);
 
     assert!(matches!(refused, Err(Error::NoConsumable)));
     assert_eq!(game.run().unwrap().layer, 1);
@@ -97,7 +98,7 @@ fn only_fight_nodes_take_consumables() {
         return;
     };
 
-    let refused = game.choose_fight(other, &[Consumable::Whetstone]);
+    let refused = game.choose_fight_now(other, &[Consumable::Whetstone]);
 
     assert!(matches!(refused, Err(Error::NotPlayable)));
 }

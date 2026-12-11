@@ -2,7 +2,7 @@ mod support;
 
 use habitrogue::fight::{Consumable, Item};
 use habitrogue::{Error, Game, Goods, NodeKind, Outcome, RunView, Schedule, balance};
-use support::{FakeClock, date, open_with_seed};
+use support::{FakeClock, PlayNow, date, open_with_seed};
 
 /// A Game installed on a Monday whose layers follow `route`, with the Node of each kind to take.
 fn open_with_route(route: &[NodeKind]) -> (Game, FakeClock, Vec<usize>) {
@@ -28,11 +28,11 @@ fn an_event_is_played_by_choosing_one_of_its_options() {
     let event = game.event(nodes[0]).unwrap();
     assert!((2..=3).contains(&event.options.len()));
     assert!(matches!(
-        game.choose_node(nodes[0]),
+        game.choose_node_now(nodes[0]),
         Err(Error::NotPlayable)
     ));
     let option = event.options.iter().position(|o| o.available).unwrap();
-    game.choose_event(nodes[0], option).unwrap();
+    game.choose_event_now(nodes[0], option).unwrap();
 
     let run = game.run().unwrap();
     assert_eq!((run.layer, run.steps), (1, 0));
@@ -54,7 +54,7 @@ fn open_at_events(path: &[(&str, usize)]) -> (Game, FakeClock, usize) {
             if layer == path.len() - 1 {
                 return (game, clock, node);
             }
-            game.choose_event(node, *option).unwrap();
+            game.choose_event_now(node, *option).unwrap();
         }
     }
     unreachable!()
@@ -66,7 +66,7 @@ fn choose_and_check(game: &mut Game, node: usize, option: usize) -> Outcome {
     let before = game.run().unwrap();
     let freezes = game.freezes().unwrap();
 
-    game.choose_event(node, option).unwrap();
+    game.choose_event_now(node, option).unwrap();
 
     let after = game.run().unwrap();
     assert_eq!(after.hero.hp as i32 - before.hero.hp as i32, shown.hp);
@@ -109,7 +109,7 @@ fn an_option_needing_a_consumable_is_unavailable_without_it() {
     let trade = &game.event(node).unwrap().options[0];
     assert_eq!(trade.outcome.spend, Some(Consumable::Whetstone));
     assert!(!trade.available);
-    let refused = game.choose_event(node, 0);
+    let refused = game.choose_event_now(node, 0);
 
     assert!(matches!(refused, Err(Error::NoConsumable)));
     assert_eq!(game.run().unwrap().layer, 0);
@@ -158,7 +158,7 @@ fn too_hurt_for_an_event() -> (Game, usize) {
             let Some(fight) = nodes.iter().position(|n| *n == NodeKind::Fight) else {
                 continue 'seeds;
             };
-            game.choose_fight(fight, &[]).unwrap();
+            game.choose_fight_now(fight, &[]).unwrap();
             if game.run().unwrap().closed {
                 continue 'seeds;
             }
@@ -178,7 +178,7 @@ fn an_option_costing_all_the_hp_left_is_unavailable() {
         .unwrap();
 
     assert!(!options[costly].available);
-    let refused = game.choose_event(node, costly);
+    let refused = game.choose_event_now(node, costly);
 
     assert!(matches!(refused, Err(Error::NotEnoughHp)));
     assert!(!game.run().unwrap().closed);
@@ -205,7 +205,7 @@ fn an_option_giving_a_freeze_is_unavailable_at_the_cap() {
     }
 
     assert!(!game.event(node).unwrap().options[0].available);
-    let refused = game.choose_event(node, 0);
+    let refused = game.choose_event_now(node, 0);
 
     assert!(matches!(refused, Err(Error::FreezeCap)));
     assert_eq!(game.freezes().unwrap(), balance::FREEZE_CAP);
@@ -245,11 +245,11 @@ fn full_slots_at_the_camp() -> (Game, usize) {
             });
             match camp {
                 Some(node) if full => return (game, node),
-                Some(node) => game.choose_event(node, 0).unwrap(),
+                Some(node) => game.choose_event_now(node, 0).unwrap(),
                 None if full => continue 'seeds,
                 None => {
                     if let Some(shop) = nodes.iter().position(|n| *n == NodeKind::Shop) {
-                        game.choose_node(shop).unwrap();
+                        game.choose_node_now(shop).unwrap();
                         let item = game
                             .shop()
                             .unwrap()
@@ -258,7 +258,7 @@ fn full_slots_at_the_camp() -> (Game, usize) {
                             .unwrap();
                         game.buy(item).unwrap();
                     } else if let Some(fight) = nodes.iter().position(|n| *n == NodeKind::Fight) {
-                        game.choose_fight(fight, &[]).unwrap();
+                        game.choose_fight_now(fight, &[]).unwrap();
                         if game.pick_reward(0).is_err() {
                             continue 'seeds;
                         }
@@ -277,7 +277,7 @@ fn an_option_giving_an_item_is_unavailable_with_every_slot_taken() {
     let (mut game, node) = full_slots_at_the_camp();
 
     assert!(!game.event(node).unwrap().options[0].available);
-    let refused = game.choose_event(node, 0);
+    let refused = game.choose_event_now(node, 0);
 
     assert!(matches!(refused, Err(Error::SlotsFull)));
     assert_eq!(game.run().unwrap().items.len(), balance::ITEM_SLOTS);

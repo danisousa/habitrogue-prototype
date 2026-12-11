@@ -46,6 +46,8 @@ pub enum Error {
     NotEnoughHp,
     /// A Quest edit that raises its size, moves its due date later or removes it.
     QuestLocked,
+    /// A Node command chosen in a Run or layer that is no longer the current one.
+    Stale,
     /// The SQLite store failed.
     Store(rusqlite::Error),
 }
@@ -74,6 +76,7 @@ impl std::fmt::Display for Error {
                     "a Quest's size can only go down and its due date only earlier"
                 )
             }
+            Error::Stale => write!(f, "the Run has moved on since this Node was chosen"),
             Error::Store(e) => e.fmt(f),
         }
     }
@@ -382,6 +385,21 @@ pub struct Preview {
     pub fight: fight::Fight,
 }
 
+/// A Node as chosen on screen: its position in the next layer of the Run shown, so a command fails with [`Error::Stale`] once that Run or layer has moved on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeRef {
+    run: NaiveDate,
+    layer: usize,
+    node: usize,
+}
+
+impl NodeRef {
+    /// Its position in its layer.
+    pub fn node(self) -> usize {
+        self.node
+    }
+}
+
 /// The open Run as the header, Play and the Run tab show it.
 pub struct RunView {
     pub opened_on: NaiveDate,
@@ -404,6 +422,17 @@ pub struct RunView {
     pub consumables: Vec<(fight::Consumable, u32)>,
     /// Whether the Hero fell, closing the Run early; the next Run still opens on `closes_on`.
     pub closed: bool,
+}
+
+impl RunView {
+    /// The `node`th Node of the next layer, to hand to a Node command.
+    pub fn node(&self, node: usize) -> NodeRef {
+        NodeRef {
+            run: self.opened_on,
+            layer: self.layer,
+            node,
+        }
+    }
 }
 
 /// The Game core over one SQLite store.
@@ -639,10 +668,12 @@ impl Game {
         })
     }
 
-    /// Plays the `node`th Node of the next layer, spending a Step; fails with [`Error::RunClosed`], [`Error::NoStep`] or [`Error::NotPlayable`], which a rest or an event also gets.
-    pub fn choose_node(&mut self, node: usize) -> Result<()> {
+    /// Plays the Node at `at`, spending a Step; fails with [`Error::RunClosed`], [`Error::Stale`], [`Error::NoStep`] or [`Error::NotPlayable`], which a rest or an event also gets.
+    pub fn choose_node(&mut self, at: NodeRef) -> Result<()> {
         let run = self.open_run()?;
-        let layer = self.playable(&run)?.played.len();
+        let state = self.playable(&run)?;
+        let node = aimed(&run, &state, at)?;
+        let layer = state.played.len();
         if matches!(
             run::map(run.seed)[layer][node],
             NodeKind::Rest | NodeKind::Event
@@ -684,9 +715,10 @@ impl Game {
         })
     }
 
-    /// Takes the `option`th option of the event at the `node`th Node of the next layer, spending a Step; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is not an event, or with [`Error::NoConsumable`], [`Error::NotEnoughHp`], [`Error::SlotsFull`] or [`Error::FreezeCap`] when the option is unavailable.
-    pub fn choose_event(&mut self, node: usize, option: usize) -> Result<()> {
+    /// Takes the `option`th option of the event at `at`, spending a Step; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is not an event, or with [`Error::NoConsumable`], [`Error::NotEnoughHp`], [`Error::SlotsFull`] or [`Error::FreezeCap`] when the option is unavailable.
+    pub fn choose_event(&mut self, at: NodeRef, option: usize) -> Result<()> {
         let run = self.open_run()?;
+        let node = aimed(&run, &self.playable(&run)?, at)?;
         let event = self.event_in(&run, node)?;
         let freezes = self.store.freezes()?;
         if let Some(e) = refusal(&self.state(&run)?, freezes, &event.options[option].outcome) {
@@ -701,10 +733,11 @@ impl Game {
         )
     }
 
-    /// Rests at the `node`th Node of the next layer, spending a Step; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is not a rest, or with [`Error::AlreadyUpgraded`].
-    pub fn choose_rest(&mut self, node: usize, choice: RestChoice) -> Result<()> {
+    /// Rests at the Node at `at`, spending a Step; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is not a rest, or with [`Error::AlreadyUpgraded`].
+    pub fn choose_rest(&mut self, at: NodeRef, choice: RestChoice) -> Result<()> {
         let run = self.open_run()?;
         let state = self.playable(&run)?;
+        let node = aimed(&run, &state, at)?;
         if run::map(run.seed)[state.played.len()][node] != NodeKind::Rest {
             return Err(Error::NotPlayable);
         }
@@ -720,10 +753,11 @@ impl Game {
         self.play(&run, node, &[], upgrade, None)
     }
 
-    /// Commits the fight or Boss at the `node`th Node of the next layer, spending a Step and the `consumables`; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is neither, or with [`Error::NoConsumable`].
-    pub fn choose_fight(&mut self, node: usize, consumables: &[fight::Consumable]) -> Result<()> {
+    /// Commits the fight or Boss at `at`, spending a Step and the `consumables`; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is neither, or with [`Error::NoConsumable`].
+    pub fn choose_fight(&mut self, at: NodeRef, consumables: &[fight::Consumable]) -> Result<()> {
         let run = self.open_run()?;
         let state = self.playable(&run)?;
+        let node = aimed(&run, &state, at)?;
         if !matches!(
             run::map(run.seed)[state.played.len()][node],
             NodeKind::Fight | NodeKind::Boss
@@ -1129,6 +1163,14 @@ struct RunState {
     bought: Vec<(usize, usize)>,
     /// Layers whose fight reward was picked.
     rewarded: Vec<usize>,
+}
+
+/// The position of `at` in the next layer of `run`; fails with [`Error::Stale`] if `at` was chosen in another Run or layer.
+fn aimed(run: &store::StoredRun, state: &RunState, at: NodeRef) -> Result<usize> {
+    if at.run != run.opened_on || at.layer != state.played.len() {
+        return Err(Error::Stale);
+    }
+    Ok(at.node)
 }
 
 /// The layer of the fight the Hero just won in `run` with its rewards, while none is picked; fails with [`Error::NoReward`].

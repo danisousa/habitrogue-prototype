@@ -1,7 +1,7 @@
 mod support;
 
 use habitrogue::{Error, Game, Goods, NodeKind, RestChoice, Schedule};
-use support::{FakeClock, date, open_with_seed};
+use support::{FakeClock, PlayNow, date, open_with_seed};
 
 /// A Game installed on a Monday whose layers follow `route`, with the Node of each kind to take.
 fn open_with_route(route: &[NodeKind]) -> (Game, FakeClock, Vec<usize>) {
@@ -26,7 +26,7 @@ fn with_an_item_and_rests(rests: usize) -> (Game, FakeClock, Vec<usize>) {
     route.extend(std::iter::repeat_n(NodeKind::Rest, rests));
     let (mut game, clock, nodes) = open_with_route(&route);
     earn(&mut game, 20);
-    game.choose_node(nodes[0]).unwrap();
+    game.choose_node_now(nodes[0]).unwrap();
     let at = game
         .shop()
         .unwrap()
@@ -42,10 +42,10 @@ fn a_rest_is_played_by_choosing_to_heal_or_upgrade() {
     let (mut game, _clock, nodes) = open_with_route(&[NodeKind::Rest]);
 
     assert!(matches!(
-        game.choose_node(nodes[0]),
+        game.choose_node_now(nodes[0]),
         Err(Error::NotPlayable)
     ));
-    game.choose_rest(nodes[0], RestChoice::Heal).unwrap();
+    game.choose_rest_now(nodes[0], RestChoice::Heal).unwrap();
 
     assert_eq!(game.run().unwrap().layer, 1);
 }
@@ -56,7 +56,8 @@ fn upgrading_turns_an_item_into_its_plus_version() {
     let item = game.run().unwrap().items[0];
     clock.set("2025-03-04T10:00:00+01:00");
 
-    game.choose_rest(nodes[1], RestChoice::Upgrade(0)).unwrap();
+    game.choose_rest_now(nodes[1], RestChoice::Upgrade(0))
+        .unwrap();
 
     let run = game.run().unwrap();
     assert_eq!(run.items, [item.upgraded().unwrap()]);
@@ -67,11 +68,12 @@ fn upgrading_turns_an_item_into_its_plus_version() {
 fn an_item_already_plus_cannot_be_upgraded_again() {
     let (mut game, clock, nodes) = with_an_item_and_rests(2);
     clock.set("2025-03-04T10:00:00+01:00");
-    game.choose_rest(nodes[1], RestChoice::Upgrade(0)).unwrap();
+    game.choose_rest_now(nodes[1], RestChoice::Upgrade(0))
+        .unwrap();
     let upgraded = game.run().unwrap().items;
     clock.set("2025-03-05T10:00:00+01:00");
 
-    let refused = game.choose_rest(nodes[2], RestChoice::Upgrade(0));
+    let refused = game.choose_rest_now(nodes[2], RestChoice::Upgrade(0));
 
     assert!(matches!(refused, Err(Error::AlreadyUpgraded)));
     let run = game.run().unwrap();
@@ -83,7 +85,7 @@ fn an_item_already_plus_cannot_be_upgraded_again() {
 fn only_rest_nodes_offer_a_rest() {
     let (mut game, _clock, nodes) = open_with_route(&[NodeKind::Shop]);
 
-    let refused = game.choose_rest(nodes[0], RestChoice::Heal);
+    let refused = game.choose_rest_now(nodes[0], RestChoice::Heal);
 
     assert!(matches!(refused, Err(Error::NotPlayable)));
     assert_eq!(game.run().unwrap().layer, 0);
@@ -94,13 +96,14 @@ fn an_upgrade_stays_on_its_item_as_more_items_arrive() {
     let (mut game, clock, nodes) =
         open_with_route(&[NodeKind::Fight, NodeKind::Rest, NodeKind::Shop]);
     earn(&mut game, 20);
-    game.choose_node(nodes[0]).unwrap();
+    game.choose_node_now(nodes[0]).unwrap();
     game.pick_reward(0).unwrap();
     clock.set("2025-03-04T10:00:00+01:00");
-    game.choose_rest(nodes[1], RestChoice::Upgrade(0)).unwrap();
+    game.choose_rest_now(nodes[1], RestChoice::Upgrade(0))
+        .unwrap();
     let upgraded = game.run().unwrap().items[0];
     clock.set("2025-03-05T10:00:00+01:00");
-    game.choose_node(nodes[2]).unwrap();
+    game.choose_node_now(nodes[2]).unwrap();
     let at = game
         .shop()
         .unwrap()
@@ -129,7 +132,7 @@ fn earn(game: &mut Game, habits: usize) {
 fn upgrading_an_item_the_hero_does_not_hold_is_refused() {
     let (mut game, _clock, nodes) = open_with_route(&[NodeKind::Rest]);
 
-    let refused = game.choose_rest(nodes[0], RestChoice::Upgrade(0));
+    let refused = game.choose_rest_now(nodes[0], RestChoice::Upgrade(0));
 
     assert!(matches!(refused, Err(Error::AlreadyUpgraded)));
     assert_eq!(game.run().unwrap().layer, 0);

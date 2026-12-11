@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use chrono::{Datelike, NaiveDate, TimeDelta, Weekday, WeekdaySet};
 use habitrogue::fight::{Consumable, Fight, Item, Trait};
 use habitrogue::{
-    Game, Goods, HabitId, HabitRow, NodeKind, Offer, Outcome, Preview, QuestId, QuestRow,
+    Game, Goods, HabitId, HabitRow, NodeKind, NodeRef, Offer, Outcome, Preview, QuestId, QuestRow,
     QuestSize, RestChoice, Reward, RunView, Schedule, balance,
 };
 use ratatui::{
@@ -235,13 +235,13 @@ impl Wizard {
 enum Play {
     Choose(usize),
     Rest {
-        node: usize,
+        at: NodeRef,
         cursor: usize,
     },
     /// What a rest did, shown until the player heads home.
     Rested(String),
     Event {
-        node: usize,
+        at: NodeRef,
         event: habitrogue::Event,
         cursor: usize,
         /// Why the last choice was refused.
@@ -259,7 +259,7 @@ enum Play {
         notice: Option<String>,
     },
     Fight {
-        node: usize,
+        at: NodeRef,
         preview: Preview,
         /// The Consumables toggled on for this fight.
         toggled: Vec<Consumable>,
@@ -337,8 +337,8 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<(), Box<d
         app.freezes = app.game.freezes()?;
         app.essence = app.game.essence()?;
         // Freezes spent at 04:00 change which options an open event allows.
-        if let Some(Play::Event { node, event, .. }) = &mut app.play {
-            *event = app.game.event(*node)?;
+        if let Some(Play::Event { at, event, .. }) = &mut app.play {
+            *event = app.game.event(at.node())?;
         }
         app.previews = match app.run.map.get(app.run.layer) {
             Some(layer) => (0..layer.len())
@@ -496,28 +496,29 @@ fn shown_hits(fight: &Fight, started: Instant) -> usize {
 fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Box<dyn Error>> {
     let cursor = match play {
         Play::Choose(cursor) => cursor,
-        Play::Rest { node, cursor } => {
+        Play::Rest { at, cursor } => {
             let choices = rest_choices(&app.run);
             return Ok(match code {
-                KeyCode::Esc => Some(Play::Choose(node)),
+                KeyCode::Esc => Some(Play::Choose(at.node())),
                 KeyCode::Left | KeyCode::Char('h') => Some(Play::Rest {
-                    node,
+                    at,
                     cursor: cursor.saturating_sub(1),
                 }),
                 KeyCode::Right | KeyCode::Char('l') => Some(Play::Rest {
-                    node,
+                    at,
                     cursor: (cursor + 1).min(choices.len() - 1),
                 }),
                 KeyCode::Enter => {
                     let Some(&choice) = choices.get(cursor) else {
-                        return Ok(Some(Play::Rest { node, cursor: 0 }));
+                        return Ok(Some(Play::Rest { at, cursor: 0 }));
                     };
-                    match app.game.choose_rest(node, choice) {
+                    match app.game.choose_rest(at, choice) {
                         Err(
                             habitrogue::Error::NoStep
                             | habitrogue::Error::NotPlayable
                             | habitrogue::Error::AlreadyUpgraded,
-                        ) => return Ok(Some(Play::Rest { node, cursor: 0 })),
+                        ) => return Ok(Some(Play::Rest { at, cursor: 0 })),
+                        Err(habitrogue::Error::Stale) => return Ok(None),
                         result => result?,
                     }
                     Some(Play::Rested(match choice {
@@ -539,27 +540,27 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
             });
         }
         Play::Event {
-            node,
+            at,
             event,
             cursor,
             notice,
         } => {
             let options = event.options.len();
             return Ok(match code {
-                KeyCode::Esc => Some(Play::Choose(node)),
+                KeyCode::Esc => Some(Play::Choose(at.node())),
                 KeyCode::Up | KeyCode::Char('k') => Some(Play::Event {
-                    node,
+                    at,
                     event,
                     cursor: cursor.saturating_sub(1),
                     notice: None,
                 }),
                 KeyCode::Down | KeyCode::Char('j') => Some(Play::Event {
-                    node,
+                    at,
                     event,
                     cursor: (cursor + 1).min(options - 1),
                     notice: None,
                 }),
-                KeyCode::Enter => match app.game.choose_event(node, cursor) {
+                KeyCode::Enter => match app.game.choose_event(at, cursor) {
                     Ok(()) => Some(Play::Evented {
                         name: event.name,
                         label: event.options[cursor].label,
@@ -572,15 +573,16 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
                         | habitrogue::Error::SlotsFull
                         | habitrogue::Error::FreezeCap),
                     ) => Some(Play::Event {
-                        node,
+                        at,
                         event,
                         cursor,
                         notice: Some(e.to_string()),
                     }),
+                    Err(habitrogue::Error::Stale) => None,
                     Err(e) => return Err(e.into()),
                 },
                 _ => Some(Play::Event {
-                    node,
+                    at,
                     event,
                     cursor,
                     notice,
@@ -626,20 +628,23 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
             });
         }
         Play::Fight {
-            node,
+            at,
             preview,
             mut toggled,
         } => {
             return Ok(match code {
-                KeyCode::Esc => Some(Play::Choose(node)),
-                KeyCode::Enter => {
-                    app.game.choose_fight(node, &toggled)?;
-                    Some(Play::Animate {
-                        preview,
-                        started: Instant::now(),
-                        hp_before: app.run.hero.hp,
-                    })
-                }
+                KeyCode::Esc => Some(Play::Choose(at.node())),
+                KeyCode::Enter => match app.game.choose_fight(at, &toggled) {
+                    Err(habitrogue::Error::Stale) => None,
+                    result => {
+                        result?;
+                        Some(Play::Animate {
+                            preview,
+                            started: Instant::now(),
+                            hp_before: app.run.hero.hp,
+                        })
+                    }
+                },
                 KeyCode::Char(c @ '1'..='9') => {
                     if let Some((consumable, _)) =
                         app.run.consumables.get(c as usize - '1' as usize)
@@ -652,13 +657,13 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
                         }
                     }
                     Some(Play::Fight {
-                        node,
-                        preview: app.game.preview(node, &toggled)?,
+                        at,
+                        preview: app.game.preview(at.node(), &toggled)?,
                         toggled,
                     })
                 }
                 _ => Some(Play::Fight {
-                    node,
+                    at,
                     preview,
                     toggled,
                 }),
@@ -744,30 +749,31 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
             ) =>
         {
             Some(Play::Fight {
-                node: cursor,
+                at: app.run.node(cursor),
                 preview: app.game.preview(cursor, &[])?,
                 toggled: vec![],
             })
         }
         KeyCode::Enter if app.run.map[app.run.layer][cursor] == NodeKind::Shop => {
-            match app.game.choose_node(cursor) {
+            match app.game.choose_node(app.run.node(cursor)) {
                 Ok(()) => Some(Play::Shop {
                     cursor: 0,
                     notice: None,
                 }),
                 Err(habitrogue::Error::NoStep) => Some(play),
+                Err(habitrogue::Error::Stale) => None,
                 Err(e) => return Err(e.into()),
             }
         }
         KeyCode::Enter if app.run.map[app.run.layer][cursor] == NodeKind::Rest => {
             Some(Play::Rest {
-                node: cursor,
+                at: app.run.node(cursor),
                 cursor: 0,
             })
         }
         KeyCode::Enter if app.run.map[app.run.layer][cursor] == NodeKind::Event => {
             Some(Play::Event {
-                node: cursor,
+                at: app.run.node(cursor),
                 event: app.game.event(cursor)?,
                 cursor: 0,
                 notice: None,

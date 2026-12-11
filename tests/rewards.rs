@@ -2,7 +2,7 @@ mod support;
 
 use habitrogue::balance::{FREEZE_CAP, ITEM_SLOTS};
 use habitrogue::{Error, Game, Goods, NodeKind, Reward, Schedule};
-use support::{FakeClock, date, open_with_seed};
+use support::{FakeClock, PlayNow, date, open_with_seed};
 
 /// A Game installed on a Monday whose first layer offers a fight, with `seed` skipped past `from`.
 fn open_with_fight(from: u64) -> (Game, FakeClock, usize, u64) {
@@ -19,7 +19,7 @@ fn open_with_fight(from: u64) -> (Game, FakeClock, usize, u64) {
 /// A Game whose Hero just won the fight in the first layer.
 fn after_a_won_fight() -> Game {
     let (mut game, _clock, fight, _seed) = open_with_fight(0);
-    game.choose_node(fight).unwrap();
+    game.choose_node_now(fight).unwrap();
     game
 }
 
@@ -39,8 +39,8 @@ fn a_won_fight_offers_an_item_a_consumable_and_a_freeze() {
 fn rewards_come_from_the_runs_seed() {
     let (mut game, _clock, fight, seed) = open_with_fight(0);
     let (mut again, _clock, _, _) = open_with_fight(seed);
-    game.choose_node(fight).unwrap();
-    again.choose_node(fight).unwrap();
+    game.choose_node_now(fight).unwrap();
+    again.choose_node_now(fight).unwrap();
 
     assert_eq!(game.rewards().unwrap(), again.rewards().unwrap());
 }
@@ -72,7 +72,7 @@ fn only_one_reward_is_granted() {
 #[test]
 fn a_freeze_reward_persists_into_the_next_run() {
     let (mut game, clock, fight, _seed) = open_with_fight(0);
-    game.choose_node(fight).unwrap();
+    game.choose_node_now(fight).unwrap();
 
     game.pick_reward(2).unwrap();
 
@@ -88,7 +88,7 @@ fn a_freeze_reward_is_refused_at_the_freeze_cap() {
     for _ in 0..FREEZE_CAP {
         game.buy_freeze().unwrap();
     }
-    game.choose_node(fight).unwrap();
+    game.choose_node_now(fight).unwrap();
 
     assert!(matches!(game.pick_reward(2), Err(Error::FreezeCap)));
     assert_eq!(game.freezes().unwrap(), FREEZE_CAP);
@@ -110,7 +110,7 @@ fn an_item_reward_is_refused_while_every_slot_is_taken() {
         earn(&mut game, 40);
         for (layer, node) in [(0, shop), (1, again)] {
             clock.set(&format!("2025-03-0{}T10:00:00+01:00", 3 + layer));
-            game.choose_node(node).unwrap();
+            game.choose_node_now(node).unwrap();
             for (at, offer) in game.shop().unwrap().iter().enumerate() {
                 if matches!(offer.goods, Goods::Item(_)) {
                     let _ = game.buy(at);
@@ -121,7 +121,7 @@ fn an_item_reward_is_refused_while_every_slot_is_taken() {
         if !game.preview(fight, &[]).unwrap().fight.won {
             continue;
         }
-        game.choose_node(fight).unwrap();
+        game.choose_node_now(fight).unwrap();
 
         assert!(matches!(game.pick_reward(0), Err(Error::SlotsFull)));
         assert_eq!(game.run().unwrap().items.len(), ITEM_SLOTS);
@@ -140,10 +140,10 @@ fn a_reward_closes_once_the_next_node_is_chosen() {
         ) else {
             continue;
         };
-        game.choose_node(fight).unwrap();
+        game.choose_node_now(fight).unwrap();
         clock.set("2025-03-04T10:00:00+01:00");
 
-        game.choose_node(shop).unwrap();
+        game.choose_node_now(shop).unwrap();
 
         assert!(matches!(game.rewards(), Err(Error::NoReward)));
         assert!(matches!(game.pick_reward(0), Err(Error::NoReward)));
@@ -162,7 +162,7 @@ fn only_a_won_fight_offers_rewards() {
             continue;
         };
 
-        game.choose_node(shop).unwrap();
+        game.choose_node_now(shop).unwrap();
 
         assert!(
             matches!(game.rewards(), Err(Error::NoReward)),
