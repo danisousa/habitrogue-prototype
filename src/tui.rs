@@ -336,18 +336,18 @@ struct App {
 
 /// The Pet reacting to XP that arrived since the player last saw it.
 struct Reaction {
-    from_xp: u32,
-    from_stage: u32,
+    /// The Pet when the reaction started; XP arriving later waits for the next reaction.
+    pet: PetView,
     started: Instant,
 }
 
 impl Reaction {
-    fn stage_up(&self, pet: &PetView) -> bool {
-        pet.stage > self.from_stage
+    fn stage_up(&self) -> bool {
+        self.pet.stage > self.pet.seen_stage
     }
 
-    fn done(&self, pet: &PetView) -> bool {
-        let length = if self.stage_up(pet) {
+    fn done(&self) -> bool {
+        let length = if self.stage_up() {
             STAGE_UP_MS
         } else {
             REACTION_MS
@@ -355,10 +355,11 @@ impl Reaction {
         self.started.elapsed().as_millis() >= length
     }
 
-    /// The XP the bar shows now, filling from `from_xp` to the Pet's XP.
-    fn shown_xp(&self, pet: &PetView) -> u32 {
+    /// The XP the bar shows now, filling from the XP last seen to the Pet's XP.
+    fn shown_xp(&self) -> u32 {
         let t = self.started.elapsed().as_millis().min(REACTION_MS) as u32;
-        self.from_xp + (pet.xp - self.from_xp) * t / REACTION_MS as u32
+        let from = self.pet.seen_xp;
+        from + (self.pet.xp - from) * t / REACTION_MS as u32
     }
 }
 
@@ -462,19 +463,22 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<(), Box<d
             .min((app.habits.len() + app.quests.len()).saturating_sub(1));
         let inbox_len = std::fs::metadata(&app.inbox).ok().map(|m| m.len());
         if inbox_len != app.inbox_len {
-            app.game.ingest(&app.inbox)?;
+            // An unreadable inbox only holds back the Pet, and is tried again once it changes.
+            match app.game.ingest(&app.inbox) {
+                Err(habitrogue::Error::Inbox(_)) => {}
+                result => result?,
+            }
             app.inbox_len = inbox_len;
         }
         app.pet = app.game.pet()?;
-        if app.reaction.as_ref().is_some_and(|r| r.done(&app.pet)) {
+        if app.reaction.as_ref().is_some_and(Reaction::done) {
             app.reaction = None;
         }
         // Only where the Pet is on screen, so XP arriving elsewhere waits for the player to look.
         let pet_shown = [TODAY_TAB, PET_TAB].contains(&app.tab) && app.play.is_none();
         if pet_shown && app.reaction.is_none() && app.pet.xp > app.pet.seen_xp {
             app.reaction = Some(Reaction {
-                from_xp: app.pet.seen_xp,
-                from_stage: app.pet.seen_stage,
+                pet: app.game.pet()?,
                 started: Instant::now(),
             });
             app.game.see_pet()?;
@@ -1735,7 +1739,7 @@ fn draw_today(f: &mut Frame, app: &App, area: Rect) {
 }
 
 fn draw_pet(f: &mut Frame, app: &App, area: Rect) {
-    let pet = &app.pet;
+    let pet = shown_pet(app);
     let mut lines = pet_art(app);
     lines.push(Line::from(""));
     lines.extend(pet_info(app));
@@ -1769,13 +1773,18 @@ fn draw_pet(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), area);
 }
 
+/// The Pet as drawn: frozen at the start of a reaction, else as it is now.
+fn shown_pet(app: &App) -> &PetView {
+    app.reaction.as_ref().map_or(&app.pet, |r| &r.pet)
+}
+
 fn pet_look(stage: u32) -> ([&'static str; 3], &'static str) {
     PET_STAGES[(stage as usize - 1).min(PET_STAGES.len() - 1)]
 }
 
 /// The Pet's sprite with a blank row above, or below while it hops: idle with a blink, happy while reacting, flickering to its new look on a Stage-up.
 fn pet_art(app: &App) -> Vec<Line<'static>> {
-    let pet = &app.pet;
+    let pet = shown_pet(app);
     let reaction = app.reaction.as_ref();
     let t = reaction
         .map_or(app.opened.elapsed(), |r| r.started.elapsed())
@@ -1783,16 +1792,16 @@ fn pet_art(app: &App) -> Vec<Line<'static>> {
     let frame = t / PET_FRAME_MS;
     let (mut stage, mut eyes, mut hop) = (pet.stage, "o", false);
     match reaction {
-        Some(r) if r.stage_up(pet) && t < STAGE_UP_MS / 2 => {
+        Some(r) if r.stage_up() && t < STAGE_UP_MS / 2 => {
             if frame.is_multiple_of(2) {
-                stage = r.from_stage;
+                stage = pet.seen_stage;
             }
         }
         Some(_) => (eyes, hop) = ("^", frame.is_multiple_of(2)),
         None if frame.is_multiple_of(9) => eyes = "-",
         None => {}
     }
-    let color = if reaction.is_some_and(|r| r.stage_up(pet)) {
+    let color = if reaction.is_some_and(Reaction::stage_up) {
         Color::Yellow
     } else {
         Color::Green
@@ -1820,8 +1829,8 @@ fn pet_art(app: &App) -> Vec<Line<'static>> {
 
 /// The Pet's name, Stage and XP bar, filling while it reacts, with what arrived.
 fn pet_info(app: &App) -> Vec<Line<'static>> {
-    let pet = &app.pet;
-    let shown = app.reaction.as_ref().map_or(pet.xp, |r| r.shown_xp(pet));
+    let pet = shown_pet(app);
+    let shown = app.reaction.as_ref().map_or(pet.xp, Reaction::shown_xp);
     let mut lines = vec![
         Line::from(vec![
             pet.name.green().bold(),
@@ -1846,7 +1855,7 @@ fn pet_info(app: &App) -> Vec<Line<'static>> {
         }),
     ];
     if let Some(r) = &app.reaction {
-        let gained = pet.xp - r.from_xp;
+        let gained = pet.xp - pet.seen_xp;
         let tasks = gained / balance::XP_PER_PI_TASK;
         let plural = if tasks == 1 { "" } else { "s" };
         lines.push(Line::from(
@@ -1854,7 +1863,7 @@ fn pet_info(app: &App) -> Vec<Line<'static>> {
                 .green()
                 .bold(),
         ));
-        if r.stage_up(pet) {
+        if r.stage_up() {
             lines.push(Line::from(
                 format!("{} reached Stage {}!", pet.name, pet.stage)
                     .yellow()

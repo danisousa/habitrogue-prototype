@@ -23,13 +23,14 @@ struct Line {
 
 /// The pi facts in the inbox at `path`, skipping malformed lines, or none if it does not exist yet; fails if it cannot be read.
 pub fn read(path: &Path) -> std::io::Result<Vec<PiFact>> {
-    let text = match std::fs::read_to_string(path) {
+    // Bytes, not a string, so a line cut mid-character only loses itself.
+    let bytes = match std::fs::read(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        text => text?,
+        bytes => bytes?,
     };
-    Ok(text
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Line>(line).ok())
+    Ok(bytes
+        .split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Line>(line).ok())
         .map(|line| PiFact {
             id: line.id,
             ts: line.ts,

@@ -226,3 +226,18 @@ fn a_stage_reached_since_the_last_visit_shows_as_unseen() {
     assert_eq!(pet.seen_stage, 1);
     assert_eq!(pet.stage, 2);
 }
+
+#[test]
+fn a_line_with_invalid_utf8_is_skipped_without_losing_the_rest() {
+    let (mut game, _clock) = support::open_at("2025-03-05T10:00:00+01:00");
+    let path = inbox("a_line_with_invalid_utf8_is_skipped_without_losing_the_rest");
+    append(&path, &pi_task("a"));
+    let mut file = OpenOptions::new().append(true).open(&*path).unwrap();
+    file.write_all(b"{\"id\":\"cut\",\"cwd\":\"/Escritorio/\xc3\n")
+        .unwrap();
+    append(&path, &pi_task("b"));
+
+    game.ingest(&path).unwrap();
+
+    assert_eq!(game.pet().unwrap().xp, 2 * balance::XP_PER_PI_TASK);
+}
