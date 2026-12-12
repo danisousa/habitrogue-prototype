@@ -210,6 +210,31 @@ pub struct QuestRow {
     pub due: Option<NaiveDate>,
 }
 
+/// What the Today view shows: what is still due today with the Gold each pays if completed now.
+pub struct TodayView {
+    /// Habits a mark today would still count for, in creation order.
+    pub habits: Vec<DueHabit>,
+    /// The open Quests, in creation order.
+    pub quests: Vec<DueQuest>,
+}
+
+/// A Habit still due today.
+pub struct DueHabit {
+    pub id: HabitId,
+    pub name: String,
+    /// The Gold marking it done today pays.
+    pub gold: u32,
+}
+
+/// An open Quest as Today shows it.
+pub struct DueQuest {
+    pub id: QuestId,
+    pub name: String,
+    pub size: QuestSize,
+    /// The Gold completing it today pays.
+    pub gold: u32,
+}
+
 /// The type of a Node, visible on the map from the Run's first day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeKind {
@@ -546,9 +571,9 @@ impl Game {
         }
         let history = self.schedule_history(habit.0)?;
         let marks = self.store.marks(habit.0)?;
-        if !ledger::counts(&history, &marks, counts_for) {
+        let Some(gold) = self.mark_gold(habit.0, &marks, counts_for, today)? else {
             return Ok(());
-        }
+        };
         let periods = ledger::periods(&history, &marks, today);
         let frozen = self.store.frozen_periods(habit.0)?;
         let period = periods
@@ -558,8 +583,6 @@ impl Game {
         if period.fulfilled && frozen.contains(&period.end) {
             self.store.refund_freeze(habit.0, period.end, today)?;
         }
-        let frozen = self.store.frozen_periods(habit.0)?;
-        let gold = balance::habit_gold(ledger::streak(&periods, &frozen));
         let run = self.open_run()?;
         Ok(self.store.insert_gold(run.id, gold, recorded_at)?)
     }
@@ -615,13 +638,7 @@ impl Game {
         if stored.completed_on.is_some() {
             return Ok(());
         }
-        let gold = if stored.created_on < today {
-            let on_time = stored.due_on.is_some_and(|due| today <= due);
-            balance::quest_gold(QuestSize::from_key(&stored.size))
-                + if on_time { balance::QUEST_DUE_BONUS } else { 0 }
-        } else {
-            balance::quest_gold(QuestSize::S)
-        };
+        let gold = quest_gold(&stored, today);
         let run = self.open_run()?;
         let recorded_at = self.clock.now().to_utc();
         Ok(self
@@ -677,6 +694,56 @@ impl Game {
                 })
             })
             .collect()
+    }
+
+    /// The Today view.
+    pub fn today_view(&mut self) -> Result<TodayView> {
+        let today = self.today()?;
+        let mut habits = vec![];
+        for h in self.store.habits()? {
+            let mut marks = self.store.marks(h.id)?;
+            if marks.contains(&today) {
+                continue;
+            }
+            marks.push(today);
+            if let Some(gold) = self.mark_gold(h.id, &marks, today, today)? {
+                habits.push(DueHabit {
+                    id: HabitId(h.id),
+                    name: h.name,
+                    gold,
+                });
+            }
+        }
+        let quests = self
+            .store
+            .open_quests()?
+            .into_iter()
+            .map(|q| DueQuest {
+                id: QuestId(q.id),
+                gold: quest_gold(&q, today),
+                size: QuestSize::from_key(&q.size),
+                name: q.name,
+            })
+            .collect();
+        Ok(TodayView { habits, quests })
+    }
+
+    /// The Gold a mark for `counts_for` pays once `marks` hold it, or `None` if it does not count towards the Streak.
+    fn mark_gold(
+        &self,
+        habit: i64,
+        marks: &[NaiveDate],
+        counts_for: NaiveDate,
+        today: NaiveDate,
+    ) -> Result<Option<u32>> {
+        let history = self.schedule_history(habit)?;
+        if !ledger::counts(&history, marks, counts_for) {
+            return Ok(None);
+        }
+        let periods = ledger::periods(&history, marks, today);
+        // A Freeze on the period the mark fulfils is refunded, which leaves the Streak unchanged.
+        let frozen = self.store.frozen_periods(habit)?;
+        Ok(Some(balance::habit_gold(ledger::streak(&periods, &frozen))))
     }
 
     /// The open Run, opening the current week's Run if the last one has closed.
@@ -1331,6 +1398,17 @@ fn refusal(state: &RunState, freezes: u32, outcome: &Outcome) -> Option<Error> {
         return Some(Error::FreezeCap);
     }
     None
+}
+
+/// The Gold `quest` pays completed `today`: by size plus the due-date bonus once matured, as S when created today.
+fn quest_gold(quest: &store::StoredQuest, today: NaiveDate) -> u32 {
+    if quest.created_on < today {
+        let on_time = quest.due_on.is_some_and(|due| today <= due);
+        balance::quest_gold(QuestSize::from_key(&quest.size))
+            + if on_time { balance::QUEST_DUE_BONUS } else { 0 }
+    } else {
+        balance::quest_gold(QuestSize::S)
+    }
 }
 
 fn steps_left(run: &store::StoredRun, plays: &[(usize, NaiveDate)], today: NaiveDate) -> u32 {
