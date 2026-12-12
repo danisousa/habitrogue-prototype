@@ -34,11 +34,12 @@ pub struct Played {
     pub upgraded: bool,
     /// The outcome of the option taken, at an event.
     pub event: Option<Outcome>,
+    /// Whether Scout skipped it, at a fight.
+    pub scouted: bool,
 }
 
-/// The Hero's HP after the Nodes `played`, one per layer of the map for `seed`.
-pub fn hero_hp(seed: u64, played: &[Played]) -> u32 {
-    let map = map(seed);
+/// The Hero's HP after the Nodes `played`, one per layer of `map`, drawn with `seed`.
+pub fn hero_hp(seed: u64, map: &[Vec<NodeKind>], played: &[Played]) -> u32 {
     let mut hp = balance::HERO_HP;
     for (layer, play) in played.iter().enumerate() {
         match map[layer][play.node] {
@@ -49,10 +50,10 @@ pub fn hero_hp(seed: u64, played: &[Played]) -> u32 {
                 let outcome = play.event.unwrap();
                 hp = hp.saturating_add_signed(outcome.hp).min(balance::HERO_HP)
             }
-            NodeKind::Fight | NodeKind::Boss => {
+            NodeKind::Fight | NodeKind::Boss if !play.scouted => {
                 hp = fight::resolve(
                     &hero(hp),
-                    &foe(seed, &map, layer, play.node),
+                    &foe(seed, map, layer, play.node),
                     &play.items,
                     &play.consumables,
                 )
@@ -71,9 +72,11 @@ pub struct Pool {
     pub events: Vec<usize>,
 }
 
-/// The stock of the shop Node at `node` in `layer` of the map for `seed`: distinct Items from `pool`, then distinct Consumables.
-pub fn shop(seed: u64, pool: &Pool, layer: usize, node: usize) -> Vec<Goods> {
-    let mut rng = Rng(seed ^ ((layer * 8 + node + 1) as u64).wrapping_mul(0xA24B_AED4_963E_E407));
+/// The `stock`th stock of the shop Node at `node` in `layer` of the map for `seed`, 0 before any reroll: distinct Items from `pool`, then distinct Consumables.
+pub fn shop(seed: u64, pool: &Pool, layer: usize, node: usize, stock: usize) -> Vec<Goods> {
+    let mut rng = Rng(seed
+        ^ ((layer * 8 + node + 1) as u64).wrapping_mul(0xA24B_AED4_963E_E407)
+        ^ (stock as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F));
     let items = rng.sample(pool.items.len(), balance::SHOP_ITEMS);
     let consumables = rng.sample(balance::CONSUMABLES.len(), balance::SHOP_CONSUMABLES);
     items

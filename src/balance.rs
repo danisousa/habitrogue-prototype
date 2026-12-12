@@ -32,6 +32,8 @@ pub const STAGE_XP: [u32; 5] = [0, 100, 300, 600, 1000];
 pub const PET_NAME: &str = "Moss";
 /// The Ability each Stage opens, Stage 1 first; later Stages open none yet.
 pub const ABILITIES: [Ability; 3] = [Ability::Scout, Ability::Burrow, Ability::Haggle];
+/// Uses of the picked Ability each Run.
+pub const ABILITY_CHARGES: u32 = 2;
 /// The most Steps the player can bank.
 pub const STEP_CAP: u32 = 3;
 /// The Hero's base and maximum HP.
