@@ -54,6 +54,14 @@ pub enum Error {
     QuestLocked,
     /// A Node command chosen in a Run or layer that is no longer the current one.
     Stale,
+    /// An Ability picked before the Pet's Stage opens it.
+    AbilityLocked,
+    /// An Ability picked after the open Run's first Node was played.
+    RunStarted,
+    /// An Ability used that is not the one picked for the open Run.
+    NotPicked,
+    /// An Ability used with no charge left in the open Run.
+    NoCharge,
     /// The SQLite store failed.
     Store(rusqlite::Error),
     /// The inbox exists but could not be read.
@@ -86,6 +94,10 @@ impl std::fmt::Display for Error {
                 )
             }
             Error::Stale => write!(f, "the Run has moved on since this Node was chosen"),
+            Error::AbilityLocked => write!(f, "the Pet has not opened this Ability yet"),
+            Error::RunStarted => write!(f, "the Ability is picked before the Run's first Node"),
+            Error::NotPicked => write!(f, "the Pet did not bring this Ability into the Run"),
+            Error::NoCharge => write!(f, "the Ability has no charge left"),
             Error::Store(e) => e.fmt(f),
             Error::Inbox(e) => write!(f, "the inbox could not be read: {e}"),
         }
@@ -492,6 +504,10 @@ pub struct RunView {
     pub consumables: Vec<(fight::Consumable, u32)>,
     /// Whether the Hero fell, closing the Run early; the next Run still opens on `closes_on`.
     pub closed: bool,
+    /// The Ability picked for this Run, if any.
+    pub ability: Option<Ability>,
+    /// Uses of the picked Ability left in this Run.
+    pub charges: u32,
 }
 
 impl RunView {
@@ -530,6 +546,21 @@ impl Ability {
             Ability::Burrow => "turn the next Node into a rest",
             Ability::Haggle => "reroll a shop",
         }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Ability::Scout => "scout",
+            Ability::Burrow => "burrow",
+            Ability::Haggle => "haggle",
+        }
+    }
+
+    fn from_key(key: &str) -> Ability {
+        balance::ABILITIES
+            .into_iter()
+            .find(|a| a.key() == key)
+            .unwrap_or_else(|| unreachable!("unknown ability {key}"))
     }
 }
 
@@ -815,7 +846,10 @@ impl Game {
         let plays = self.store.plays(run.id)?;
         let state = self.state(&run)?;
         let hero = fight::equip(&run::hero(state.hp), &state.items);
+        let ability = self.store.ability(run.id)?.map(|a| Ability::from_key(&a));
         Ok(RunView {
+            ability,
+            charges: if ability.is_some() { state.charges } else { 0 },
             steps: steps_left(&run, &plays, today),
             layer: plays.len(),
             closed: state.hp == 0,
@@ -830,9 +864,26 @@ impl Game {
             opened_on: run.opened_on,
             closes_on: run.closes_on,
             gold: self.store.gold(run.id)?,
-            map: run::map(run.seed),
+            map: state.map.clone(),
             boss: run::boss(run.seed),
         })
+    }
+
+    /// Picks the Ability the Pet brings into the open Run; fails with [`Error::AbilityLocked`] before its Stage, or [`Error::RunStarted`] once a Node was played.
+    pub fn pick_ability(&mut self, ability: Ability) -> Result<()> {
+        let run = self.open_run()?;
+        if !self.store.plays(run.id)?.is_empty() {
+            return Err(Error::RunStarted);
+        }
+        if !self
+            .pet()?
+            .abilities
+            .iter()
+            .any(|a| a.ability == ability && a.opened)
+        {
+            return Err(Error::AbilityLocked);
+        }
+        Ok(self.store.set_ability(run.id, ability.key())?)
     }
 
     /// Plays the Node at `at`, spending a Step; fails with [`Error::RunClosed`], [`Error::Stale`], [`Error::NoStep`] or [`Error::NotPlayable`], which a rest or an event also gets.
@@ -841,13 +892,10 @@ impl Game {
         let state = self.playable(&run)?;
         let node = aimed(&run, &state, at)?;
         let layer = state.played.len();
-        if matches!(
-            run::map(run.seed)[layer][node],
-            NodeKind::Rest | NodeKind::Event
-        ) {
+        if matches!(state.map[layer][node], NodeKind::Rest | NodeKind::Event) {
             return Err(Error::NotPlayable);
         }
-        self.play(&run, node, &[], None, None)
+        self.play(&run, node, &[], None, None, None)
     }
 
     /// The event at the `node`th Node of the next layer with the exact outcome of each option now; fails with [`Error::RunClosed`], or [`Error::NotPlayable`] if it is not an event.
@@ -860,7 +908,7 @@ impl Game {
     fn event_in(&self, run: &store::StoredRun, node: usize) -> Result<Event> {
         let state = self.playable(run)?;
         let layer = state.played.len();
-        if run::map(run.seed)[layer][node] != NodeKind::Event {
+        if state.map[layer][node] != NodeKind::Event {
             return Err(Error::NotPlayable);
         }
         let pool = self.pool(run)?;
@@ -898,6 +946,7 @@ impl Game {
             &[],
             None,
             Some((option, event.options[option].outcome.freezes)),
+            None,
         )
     }
 
@@ -906,7 +955,7 @@ impl Game {
         let run = self.open_run()?;
         let state = self.playable(&run)?;
         let node = aimed(&run, &state, at)?;
-        if run::map(run.seed)[state.played.len()][node] != NodeKind::Rest {
+        if state.map[state.played.len()][node] != NodeKind::Rest {
             return Err(Error::NotPlayable);
         }
         let upgrade = match choice {
@@ -918,7 +967,7 @@ impl Game {
                 Some(at)
             }
         };
-        self.play(&run, node, &[], upgrade, None)
+        self.play(&run, node, &[], upgrade, None, None)
     }
 
     /// Commits the fight or Boss at `at`, spending a Step and the `consumables`; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is neither, or with [`Error::NoConsumable`].
@@ -927,7 +976,7 @@ impl Game {
         let state = self.playable(&run)?;
         let node = aimed(&run, &state, at)?;
         if !matches!(
-            run::map(run.seed)[state.played.len()][node],
+            state.map[state.played.len()][node],
             NodeKind::Fight | NodeKind::Boss
         ) {
             return Err(Error::NotPlayable);
@@ -945,7 +994,50 @@ impl Game {
         {
             return Err(Error::NoConsumable);
         }
-        self.play(&run, node, consumables, None, None)
+        self.play(&run, node, consumables, None, None, None)
+    }
+
+    /// Skips the fight at `at` with Scout, spending a Step and a charge; fails like [`Game::choose_node`], with [`Error::NotPicked`], [`Error::NoCharge`], or [`Error::NotPlayable`] if it is not a fight.
+    pub fn scout(&mut self, at: NodeRef) -> Result<()> {
+        let run = self.open_run()?;
+        let state = self.playable(&run)?;
+        let node = aimed(&run, &state, at)?;
+        self.charged(&run, &state, Ability::Scout)?;
+        if state.map[state.played.len()][node] != NodeKind::Fight {
+            return Err(Error::NotPlayable);
+        }
+        self.play(&run, node, &[], None, None, Some(Ability::Scout))
+    }
+
+    /// Turns the Node at `at` into a rest with Burrow, spending a charge but no Step; fails like [`Game::choose_node`] without needing a Step, with [`Error::NotPicked`], [`Error::NoCharge`], or [`Error::NotPlayable`] if it is a rest or the Boss.
+    pub fn burrow(&mut self, at: NodeRef) -> Result<()> {
+        let run = self.open_run()?;
+        let state = self.playable(&run)?;
+        let node = aimed(&run, &state, at)?;
+        self.charged(&run, &state, Ability::Burrow)?;
+        let layer = state.played.len();
+        if matches!(state.map[layer][node], NodeKind::Rest | NodeKind::Boss) {
+            return Err(Error::NotPlayable);
+        }
+        let recorded_at = self.clock.now().to_utc();
+        Ok(self.store.insert_ability_use(
+            run.id,
+            layer,
+            node,
+            Ability::Burrow.key(),
+            recorded_at,
+        )?)
+    }
+
+    /// Fails with [`Error::NotPicked`] unless `ability` is `run`'s, or [`Error::NoCharge`] once its charges are spent.
+    fn charged(&self, run: &store::StoredRun, state: &RunState, ability: Ability) -> Result<()> {
+        if self.store.ability(run.id)? != Some(ability.key().to_string()) {
+            return Err(Error::NotPicked);
+        }
+        if state.charges == 0 {
+            return Err(Error::NoCharge);
+        }
+        Ok(())
     }
 
     /// Records a play in `run`, the Run the caller validated against.
@@ -956,6 +1048,7 @@ impl Game {
         consumables: &[fight::Consumable],
         upgrade: Option<usize>,
         event: Option<(usize, u32)>,
+        ability: Option<Ability>,
     ) -> Result<()> {
         let today = self.today()?;
         let plays = self.store.plays(run.id)?;
@@ -981,6 +1074,7 @@ impl Game {
             &keys,
             upgrade,
             event,
+            ability.map(Ability::key),
             today,
             recorded_at,
         )?)
@@ -991,11 +1085,11 @@ impl Game {
         let run = self.open_run()?;
         let state = self.playable(&run)?;
         let layer = state.played.len();
-        let map = run::map(run.seed);
+        let map = &state.map;
         if !matches!(map[layer][node], NodeKind::Fight | NodeKind::Boss) {
             return Err(Error::NotPlayable);
         }
-        let enemy = run::foe(run.seed, &map, layer, node);
+        let enemy = run::foe(run.seed, map, layer, node);
         let fight = fight::resolve(&run::hero(state.hp), &enemy, &state.items, consumables);
         Ok(Preview { enemy, fight })
     }
@@ -1008,18 +1102,36 @@ impl Game {
             return Err(Error::NotAtShop);
         };
         let node = state.played[layer].node;
-        if run::map(run.seed)[layer][node] != NodeKind::Shop {
+        if state.map[layer][node] != NodeKind::Shop {
             return Err(Error::NotAtShop);
         }
-        Ok(run::shop(run.seed, &self.pool(&run)?, layer, node)
+        let stock = state.stock(layer);
+        Ok(run::shop(run.seed, &self.pool(&run)?, layer, node, stock)
             .into_iter()
             .enumerate()
             .map(|(at, goods)| Offer {
                 goods,
                 price: goods.price(),
-                sold: state.bought.contains(&(layer, at)),
+                sold: state.bought.contains(&(layer, stock, at)),
             })
             .collect())
+    }
+
+    /// Rerolls the stock of the shop the Hero stands at with Haggle, spending a charge; fails with [`Error::NotAtShop`], [`Error::NotPicked`] or [`Error::NoCharge`].
+    pub fn haggle(&mut self) -> Result<()> {
+        self.shop()?;
+        let run = self.open_run()?;
+        let state = self.state(&run)?;
+        self.charged(&run, &state, Ability::Haggle)?;
+        let layer = state.played.len() - 1;
+        let recorded_at = self.clock.now().to_utc();
+        Ok(self.store.insert_ability_use(
+            run.id,
+            layer,
+            state.played[layer].node,
+            Ability::Haggle.key(),
+            recorded_at,
+        )?)
     }
 
     /// The 3 rewards of the fight the Hero just won, open until one is picked or the next Node is chosen; fails with [`Error::NoReward`].
@@ -1064,9 +1176,15 @@ impl Game {
         }
         let recorded_at = self.clock.now().to_utc();
         let layer = state.played.len() - 1;
-        Ok(self
-            .store
-            .buy(run.id, layer, offer, goods.key(), price, recorded_at)?)
+        Ok(self.store.buy(
+            run.id,
+            layer,
+            state.stock(layer),
+            offer,
+            goods.key(),
+            price,
+            recorded_at,
+        )?)
     }
 
     /// Buys a Freeze with the open Run's Gold; fails with [`Error::FreezeCap`] at the cap or [`Error::NotEnoughGold`].
@@ -1240,7 +1358,7 @@ impl Game {
     /// `run`'s state while it has a next layer to play; fails with [`Error::RunClosed`] once the Hero fell or the Boss was fought.
     fn playable(&self, run: &store::StoredRun) -> Result<RunState> {
         let state = self.state(run)?;
-        if state.hp == 0 || state.played.len() >= run::map(run.seed).len() {
+        if state.hp == 0 || state.played.len() >= state.map.len() {
             return Err(Error::RunClosed);
         }
         Ok(state)
@@ -1262,11 +1380,11 @@ impl Game {
 
     /// The Run's Hero rebuilt from its plays, purchases and spent Consumables.
     fn state(&self, run: &store::StoredRun) -> Result<RunState> {
-        let purchases: Vec<(usize, usize, Goods)> = self
+        let purchases: Vec<(usize, usize, usize, Goods)> = self
             .store
             .purchases(run.id)?
             .into_iter()
-            .map(|(layer, offer, key)| (layer, offer, Goods::from_key(&key)))
+            .map(|(layer, stock, offer, key)| (layer, stock, offer, Goods::from_key(&key)))
             .collect();
         let rewards = self.store.rewards(run.id)?;
         let plays = self.store.plays(run.id)?;
@@ -1283,7 +1401,7 @@ impl Game {
         // Goods gained in layer order, bought, picked as a reward or found at an event, so Item positions never shift.
         let mut gained: Vec<(usize, Goods)> = purchases
             .iter()
-            .map(|(layer, _, goods)| (*layer, *goods))
+            .map(|(layer, _, _, goods)| (*layer, *goods))
             .chain(
                 rewards
                     .iter()
@@ -1324,6 +1442,16 @@ impl Game {
             }
             items
         };
+        let uses: Vec<(usize, usize, Ability)> = self
+            .store
+            .ability_uses(run.id)?
+            .into_iter()
+            .map(|(layer, node, key)| (layer, node, Ability::from_key(&key)))
+            .collect();
+        let mut map = run::map(run.seed);
+        for (layer, node, _) in uses.iter().filter(|(_, _, a)| *a == Ability::Burrow) {
+            map[*layer][*node] = NodeKind::Rest;
+        }
         let played: Vec<run::Played> = plays
             .into_iter()
             .enumerate()
@@ -1340,6 +1468,7 @@ impl Game {
                     .iter()
                     .find(|(at, _)| *at == layer)
                     .map(|(_, outcome)| *outcome),
+                scouted: uses.contains(&(layer, node, Ability::Scout)),
             })
             .collect();
         let consumables = balance::CONSUMABLES
@@ -1359,12 +1488,19 @@ impl Game {
             .filter(|(_, held)| *held > 0)
             .collect();
         Ok(RunState {
-            hp: run::hero_hp(run.seed, &played),
+            hp: run::hero_hp(run.seed, &map, &played),
             items: items_before(usize::MAX),
             consumables,
-            bought: purchases.iter().map(|(l, o, _)| (*l, *o)).collect(),
+            bought: purchases.iter().map(|(l, s, o, _)| (*l, *s, *o)).collect(),
+            haggled: uses
+                .iter()
+                .filter(|(_, _, a)| *a == Ability::Haggle)
+                .map(|(layer, _, _)| *layer)
+                .collect(),
             rewarded: rewards.iter().map(|(l, _)| *l).collect(),
+            charges: balance::ABILITY_CHARGES - uses.len() as u32,
             played,
+            map,
         })
     }
 
@@ -1452,10 +1588,23 @@ struct RunState {
     hp: u32,
     items: Vec<fight::Item>,
     consumables: Vec<(fight::Consumable, u32)>,
-    /// Shop offers bought, as `(layer, offer)`.
-    bought: Vec<(usize, usize)>,
+    /// Shop offers bought, as `(layer, stock, offer)`.
+    bought: Vec<(usize, usize, usize)>,
+    /// The layer of each Haggle use, one per shop reroll.
+    haggled: Vec<usize>,
     /// Layers whose fight reward was picked.
     rewarded: Vec<usize>,
+    /// Uses of the picked Ability left.
+    charges: u32,
+    /// The Run's map with the Nodes Burrow turned into rests.
+    map: Vec<Vec<NodeKind>>,
+}
+
+impl RunState {
+    /// How many times the shop in `layer` was rerolled, which picks its current stock.
+    fn stock(&self, layer: usize) -> usize {
+        self.haggled.iter().filter(|at| **at == layer).count()
+    }
 }
 
 /// The position of `at` in the next layer of `run`; fails with [`Error::Stale`] if `at` was chosen in another Run or layer.
@@ -1476,9 +1625,10 @@ fn offered(
         return Err(Error::NoReward);
     };
     let node = state.played[layer].node;
-    if run::map(run.seed)[layer][node] != NodeKind::Fight
+    if state.map[layer][node] != NodeKind::Fight
         || state.hp == 0
         || state.rewarded.contains(&layer)
+        || state.played[layer].scouted
     {
         return Err(Error::NoReward);
     }

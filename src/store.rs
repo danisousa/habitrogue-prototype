@@ -139,6 +139,17 @@ const MIGRATIONS: &[&str] = &[
         xp INTEGER NOT NULL
     );
 ",
+    "
+    ALTER TABLE runs ADD COLUMN ability TEXT;
+    ALTER TABLE purchases ADD COLUMN stock INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE ability_uses (
+        run_id INTEGER NOT NULL REFERENCES runs (id),
+        layer INTEGER NOT NULL,
+        node INTEGER NOT NULL,
+        ability TEXT NOT NULL,
+        recorded_at TEXT NOT NULL
+    );
+",
 ];
 
 /// A settled pi run as the inbox reports it, before the Pi task rule is applied.
@@ -602,6 +613,23 @@ impl Store {
             .optional()
     }
 
+    /// The Ability picked for a Run, if any.
+    pub fn ability(&self, run_id: i64) -> Result<Option<String>> {
+        self.conn
+            .query_row("SELECT ability FROM runs WHERE id = ?1", [run_id], |r| {
+                r.get(0)
+            })
+    }
+
+    /// Sets the Ability picked for a Run.
+    pub fn set_ability(&self, run_id: i64, ability: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE runs SET ability = ?2 WHERE id = ?1",
+            (run_id, ability),
+        )?;
+        Ok(())
+    }
+
     /// Opens a Run; returns its id.
     pub fn insert_run(&self, opened_on: NaiveDate, closes_on: NaiveDate, seed: u64) -> Result<i64> {
         self.conn.execute(
@@ -611,7 +639,38 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Records the Node chosen in `layer` of a Run, by its position in that layer, with the Consumables spent on it, the Item upgraded there by its position or the event option taken with the Freezes it gave.
+    /// Records a use of a Run's Ability at the Node `node` of `layer`.
+    pub fn insert_ability_use(
+        &self,
+        run_id: i64,
+        layer: usize,
+        node: usize,
+        ability: &str,
+        recorded_at: DateTime<Utc>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO ability_uses (run_id, layer, node, ability, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            (run_id, layer as i64, node as i64, ability, recorded_at),
+        )?;
+        Ok(())
+    }
+
+    /// A Run's Ability uses as `(layer, node, ability)`, oldest first.
+    pub fn ability_uses(&self, run_id: i64) -> Result<Vec<(usize, usize, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT layer, node, ability FROM ability_uses WHERE run_id = ?1 ORDER BY rowid",
+        )?;
+        stmt.query_map([run_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)? as usize,
+                r.get::<_, i64>(1)? as usize,
+                r.get(2)?,
+            ))
+        })?
+        .collect()
+    }
+
+    /// Records the Node chosen in `layer` of a Run, by its position in that layer, with the Consumables spent on it, the Item upgraded there by its position, the event option taken with the Freezes it gave, or the Ability used to pass it.
     #[allow(clippy::too_many_arguments)]
     pub fn insert_play(
         &mut self,
@@ -621,6 +680,7 @@ impl Store {
         consumables: &[&str],
         upgrade: Option<usize>,
         event: Option<(usize, u32)>,
+        ability: Option<&str>,
         played_on: NaiveDate,
         recorded_at: DateTime<Utc>,
     ) -> Result<()> {
@@ -647,6 +707,12 @@ impl Store {
                 (run_id, layer as i64, option as i64, freezes),
             )?;
         }
+        if let Some(ability) = ability {
+            tx.execute(
+                "INSERT INTO ability_uses (run_id, layer, node, ability, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                (run_id, layer as i64, node as i64, ability, recorded_at),
+            )?;
+        }
         tx.commit()
     }
 
@@ -659,11 +725,13 @@ impl Store {
             .collect()
     }
 
-    /// Buys the `offer`th offer of the shop in `layer` of a Run with its Gold.
+    /// Buys the `offer`th offer of the `stock`th stock of the shop in `layer` of a Run with its Gold.
+    #[allow(clippy::too_many_arguments)]
     pub fn buy(
         &mut self,
         run_id: i64,
         layer: usize,
+        stock: usize,
         offer: usize,
         goods: &str,
         price: u32,
@@ -671,8 +739,8 @@ impl Store {
     ) -> Result<()> {
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO purchases (run_id, layer, offer, goods, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            (run_id, layer as i64, offer as i64, goods, recorded_at),
+            "INSERT INTO purchases (run_id, layer, stock, offer, goods, recorded_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            (run_id, layer as i64, stock as i64, offer as i64, goods, recorded_at),
         )?;
         tx.execute(
             "INSERT INTO gold_ledger (run_id, amount, recorded_at) VALUES (?1, ?2, ?3)",
@@ -681,16 +749,17 @@ impl Store {
         tx.commit()
     }
 
-    /// A Run's purchases as `(layer, offer, goods)`, oldest first.
-    pub fn purchases(&self, run_id: i64) -> Result<Vec<(usize, usize, String)>> {
+    /// A Run's purchases as `(layer, stock, offer, goods)`, oldest first.
+    pub fn purchases(&self, run_id: i64) -> Result<Vec<(usize, usize, usize, String)>> {
         let mut stmt = self.conn.prepare(
-            "SELECT layer, offer, goods FROM purchases WHERE run_id = ?1 ORDER BY rowid",
+            "SELECT layer, stock, offer, goods FROM purchases WHERE run_id = ?1 ORDER BY rowid",
         )?;
         stmt.query_map([run_id], |r| {
             Ok((
                 r.get::<_, i64>(0)? as usize,
                 r.get::<_, i64>(1)? as usize,
-                r.get(2)?,
+                r.get::<_, i64>(2)? as usize,
+                r.get(3)?,
             ))
         })?
         .collect()

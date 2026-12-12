@@ -93,5 +93,9 @@ One of a few discrete steps of the Pet's growth. Each Stage persists across Runs
 _Avoid_: Level, evolution, form
 
 **Ability**:
-A Pet power opened by a Stage. The player brings one Ability into each Run, chosen at its start; Abilities add choices, never raw power.
+A Pet power opened by a Stage. The player brings one Ability into each Run, chosen before its first Node. It acts on the map, shops or events, such as skipping a fight, turning a Node into a rest or rerolling a shop, and never on damage or the Hero's stats.
 _Avoid_: Skill, perk, move
+
+**Charge**:
+One use of the Ability brought into a Run. A Run starts with a fixed number of Charges, and they do not carry over to the next Run.
+_Avoid_: Use, cooldown, mana

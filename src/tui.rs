@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 use chrono::{Datelike, NaiveDate, TimeDelta, Weekday, WeekdaySet};
 use habitrogue::fight::{Consumable, Fight, Item, Trait};
 use habitrogue::{
-    Game, Goods, HabitId, HabitRow, NodeKind, NodeRef, Offer, Outcome, PetView, Preview, QuestId,
-    QuestRow, QuestSize, RestChoice, Reward, RunView, Schedule, TodayView, Unlock, UnlockRow,
-    balance,
+    Ability, Game, Goods, HabitId, HabitRow, NodeKind, NodeRef, Offer, Outcome, PetView, Preview,
+    QuestId, QuestRow, QuestSize, RestChoice, Reward, RunView, Schedule, TodayView, Unlock,
+    UnlockRow, balance,
 };
 use ratatui::{
     DefaultTerminal, Frame,
@@ -253,6 +253,8 @@ impl Wizard {
 }
 
 enum Play {
+    /// Picking the Ability the Pet brings into the Run, by its position among the opened ones.
+    PickAbility(usize),
     Choose(usize),
     Rest {
         at: NodeRef,
@@ -260,6 +262,8 @@ enum Play {
     },
     /// What a rest did, shown until the player heads home.
     Rested(String),
+    /// The enemy Scout led the Hero around, shown until the player heads home.
+    Scouted(&'static str),
     Event {
         at: NodeRef,
         event: habitrogue::Event,
@@ -283,6 +287,8 @@ enum Play {
         preview: Preview,
         /// The Consumables toggled on for this fight.
         toggled: Vec<Consumable>,
+        /// Whether Scout is toggled on to skip this fight.
+        scout: bool,
     },
     Shop {
         cursor: usize,
@@ -560,7 +566,11 @@ fn main_key(app: &mut App, code: KeyCode) -> Result<bool, Box<dyn Error>> {
         KeyCode::BackTab => app.tab = (app.tab + TABS.len() - 1) % TABS.len(),
         KeyCode::Char(c @ '1'..='5') => app.tab = c as usize - '1' as usize,
         KeyCode::Char('p') if [TODAY_TAB, RUN_TAB].contains(&app.tab) && can_play(&app.run) => {
-            app.play = Some(Play::Choose(0))
+            app.play = Some(if app.run.layer == 0 && app.run.ability.is_none() {
+                Play::PickAbility(0)
+            } else {
+                Play::Choose(0)
+            })
         }
         KeyCode::Char('r') if [TODAY_TAB, RUN_TAB].contains(&app.tab) && app.rewards.is_some() => {
             app.play = Some(Play::Reward {
@@ -694,6 +704,24 @@ fn can_play(run: &RunView) -> bool {
     !run.closed && run.steps > 0 && run.layer < run.map.len()
 }
 
+/// Whether `ability` is the Run's and has a charge left.
+fn usable(run: &RunView, ability: Ability) -> bool {
+    run.ability == Some(ability) && run.charges > 0
+}
+
+/// Whether Scout can skip the `node`th Node of the next layer.
+fn can_scout(run: &RunView, node: usize) -> bool {
+    usable(run, Ability::Scout) && run.map[run.layer][node] == NodeKind::Fight
+}
+
+fn opened_abilities(pet: &PetView) -> Vec<Ability> {
+    pet.abilities
+        .iter()
+        .filter(|a| a.opened)
+        .map(|a| a.ability)
+        .collect()
+}
+
 /// Hits shown so far by an animation started at `started`, all of them once it has run out.
 fn shown_hits(fight: &Fight, started: Instant) -> usize {
     ((started.elapsed().as_millis() / HIT_MS) as usize).min(fight.hits.len())
@@ -702,6 +730,23 @@ fn shown_hits(fight: &Fight, started: Instant) -> usize {
 fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Box<dyn Error>> {
     let cursor = match play {
         Play::Choose(cursor) => cursor,
+        Play::PickAbility(cursor) => {
+            let opened = opened_abilities(&app.pet);
+            return Ok(match code {
+                KeyCode::Esc => None,
+                KeyCode::Left | KeyCode::Char('h') => {
+                    Some(Play::PickAbility(cursor.saturating_sub(1)))
+                }
+                KeyCode::Right | KeyCode::Char('l') => {
+                    Some(Play::PickAbility((cursor + 1).min(opened.len() - 1)))
+                }
+                KeyCode::Enter => match app.game.pick_ability(opened[cursor]) {
+                    Err(habitrogue::Error::RunStarted) => Some(Play::Choose(0)),
+                    result => result.map(|_| Some(Play::Choose(0)))?,
+                },
+                _ => Some(play),
+            });
+        }
         Play::Rest { at, cursor } => {
             let choices = rest_choices(&app.run);
             return Ok(match code {
@@ -795,7 +840,7 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
                 }),
             });
         }
-        Play::Rested(_) | Play::Evented { .. } => {
+        Play::Rested(_) | Play::Scouted(_) | Play::Evented { .. } => {
             if code == KeyCode::Enter {
                 app.tab = TODAY_TAB;
                 return Ok(None);
@@ -837,9 +882,26 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
             at,
             preview,
             mut toggled,
+            scout,
         } => {
+            let scout_key = char::from_digit(app.run.consumables.len() as u32 + 1, 10);
             return Ok(match code {
                 KeyCode::Esc => Some(Play::Choose(at.node())),
+                KeyCode::Char(c) if Some(c) == scout_key && can_scout(&app.run, at.node()) => {
+                    Some(Play::Fight {
+                        at,
+                        preview,
+                        toggled,
+                        scout: !scout,
+                    })
+                }
+                KeyCode::Enter if scout => match app.game.scout(at) {
+                    Err(habitrogue::Error::Stale) => None,
+                    result => {
+                        result?;
+                        Some(Play::Scouted(preview.enemy.name))
+                    }
+                },
                 KeyCode::Enter => match app.game.choose_fight(at, &toggled) {
                     Err(habitrogue::Error::Stale) => None,
                     result => {
@@ -866,12 +928,14 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
                         at,
                         preview: app.game.preview(at.node(), &toggled)?,
                         toggled,
+                        scout,
                     })
                 }
                 _ => Some(Play::Fight {
                     at,
                     preview,
                     toggled,
+                    scout,
                 }),
             });
         }
@@ -890,6 +954,13 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
                     cursor: (cursor + 1).min(offers.saturating_sub(1)),
                     notice: None,
                 }),
+                KeyCode::Char('r') if usable(&app.run, Ability::Haggle) => {
+                    app.game.haggle()?;
+                    Some(Play::Shop {
+                        cursor,
+                        notice: None,
+                    })
+                }
                 KeyCode::Enter => match app.game.buy(cursor) {
                     Ok(()) => Some(Play::Shop {
                         cursor,
@@ -948,6 +1019,13 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
         KeyCode::Esc => None,
         KeyCode::Left | KeyCode::Char('h') => Some(Play::Choose(cursor.saturating_sub(1))),
         KeyCode::Right | KeyCode::Char('l') => Some(Play::Choose((cursor + 1).min(choices - 1))),
+        KeyCode::Char('b') if usable(&app.run, Ability::Burrow) => {
+            match app.game.burrow(app.run.node(cursor)) {
+                Err(habitrogue::Error::NotPlayable) => Some(play),
+                Err(habitrogue::Error::Stale) => None,
+                result => result.map(|_| Some(play))?,
+            }
+        }
         KeyCode::Enter
             if matches!(
                 app.run.map[app.run.layer][cursor],
@@ -958,6 +1036,7 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
                 at: app.run.node(cursor),
                 preview: app.game.preview(cursor, &[])?,
                 toggled: vec![],
+                scout: false,
             })
         }
         KeyCode::Enter if app.run.map[app.run.layer][cursor] == NodeKind::Shop => {
@@ -1125,9 +1204,11 @@ fn draw(f: &mut Frame, app: &App) {
     if let Some(play) = &app.play {
         draw_progress(f, &app.run, tabs);
         match play {
+            Play::PickAbility(cursor) => draw_ability(f, app, *cursor, body),
             Play::Choose(cursor) => draw_choose(f, app, *cursor, body),
             Play::Rest { cursor, .. } => draw_rest(f, &app.run, *cursor, body),
             Play::Rested(text) => draw_rested(f, &app.run, text, body),
+            Play::Scouted(enemy) => draw_scouted(f, app, enemy, body),
             Play::Event {
                 event,
                 cursor,
@@ -1143,7 +1224,10 @@ fn draw(f: &mut Frame, app: &App) {
                 draw_reward(f, app, *cursor, notice.as_deref(), body)
             }
             Play::Fight {
-                preview, toggled, ..
+                at,
+                preview,
+                toggled,
+                scout,
             } => draw_fight(
                 f,
                 &app.run,
@@ -1152,6 +1236,7 @@ fn draw(f: &mut Frame, app: &App) {
                 app.run.hero.hp,
                 None,
                 toggled,
+                can_scout(&app.run, at.node()).then_some(*scout),
                 body,
             ),
             Play::Shop { cursor, notice } => draw_shop(f, app, *cursor, notice.as_deref(), body),
@@ -1167,19 +1252,39 @@ fn draw(f: &mut Frame, app: &App) {
                 *hp_before,
                 Some(shown_hits(&preview.fight, *started)),
                 &[],
+                None,
                 body,
             ),
         }
         let hint: &[(&str, &str)] = match play {
+            Play::PickAbility(_) => &[
+                ("left/right", "choose"),
+                ("enter", "bring"),
+                ("esc", "back"),
+            ],
+            Play::Choose(_) if usable(&app.run, Ability::Burrow) => &[
+                ("left/right", "choose"),
+                ("enter", "go"),
+                ("b", "burrow"),
+                ("esc", "back"),
+            ],
             Play::Choose(_) => &[("left/right", "choose"), ("enter", "go"), ("esc", "back")],
             Play::Rest { .. } => &[("left/right", "choose"), ("enter", "take"), ("esc", "back")],
-            Play::Rested(_) | Play::Evented { .. } => &[("enter", "home")],
+            Play::Rested(_) | Play::Scouted(_) | Play::Evented { .. } => &[("enter", "home")],
             Play::Event { .. } => &[("up/down", "choose"), ("enter", "take"), ("esc", "back")],
             Play::Reward { .. } => &[("left/right", "choose"), ("enter", "take")],
-            Play::Fight { .. } if !app.run.consumables.is_empty() => {
+            Play::Fight { at, .. }
+                if !app.run.consumables.is_empty() || can_scout(&app.run, at.node()) =>
+            {
                 &[("1-9", "toggle"), ("enter", "fight"), ("esc", "back")]
             }
             Play::Fight { .. } => &[("enter", "fight"), ("esc", "back")],
+            Play::Shop { .. } if usable(&app.run, Ability::Haggle) => &[
+                ("up/down", "choose"),
+                ("enter", "buy"),
+                ("r", "haggle"),
+                ("esc", "leave"),
+            ],
             Play::Shop { .. } => &[("up/down", "choose"), ("enter", "buy"), ("esc", "leave")],
             Play::Animate {
                 preview, started, ..
@@ -1653,6 +1758,9 @@ fn draw_progress(f: &mut Frame, run: &RunView, area: Rect) {
     spans.push(format!("   Steps {}", run.steps).dark_gray());
     spans.push("   HP ".dark_gray());
     spans.push(hp(run).red().bold());
+    if let Some(ability) = run.ability {
+        spans.push(format!("   {} x{}", ability.name(), run.charges).green());
+    }
     let boss = Line::from(
         format!(
             "Boss: {} ({})",
@@ -1936,6 +2044,18 @@ fn draw_run(f: &mut Frame, run: &RunView, area: Rect) {
             items.join(", ").into()
         },
     ]));
+    if let Some(ability) = run.ability {
+        lines.push(Line::from(vec![
+            "  Ability   ".dark_gray(),
+            format!(
+                "{}, {} of {} charges left",
+                ability.name(),
+                run.charges,
+                balance::ABILITY_CHARGES
+            )
+            .green(),
+        ]));
+    }
     lines.push(Line::from(vec![
         "  Consumables   ".dark_gray(),
         if run.consumables.is_empty() {
@@ -2109,6 +2229,44 @@ fn draw_rest(f: &mut Frame, run: &RunView, cursor: usize, area: Rect) {
         cursor,
         None,
         area,
+    );
+}
+
+fn draw_ability(f: &mut Frame, app: &App, cursor: usize, area: Rect) {
+    let cards = opened_abilities(&app.pet)
+        .into_iter()
+        .map(|ability| {
+            (
+                (ability.name(), Color::Green),
+                vec![
+                    Line::from(ability.text()),
+                    Line::from(""),
+                    Line::from(format!("{} charges", balance::ABILITY_CHARGES).dark_gray()),
+                ],
+            )
+        })
+        .collect();
+    draw_cards(
+        f,
+        "Which Ability does your Pet bring?",
+        cards,
+        cursor,
+        None,
+        area,
+    );
+}
+
+fn draw_scouted(f: &mut Frame, app: &App, enemy: &str, area: Rect) {
+    let [_, body] = Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(area);
+    f.render_widget(
+        Paragraph::new(vec![
+            Line::from(format!("{} scouts ahead.", app.pet.name).bold()),
+            Line::from(""),
+            Line::from(format!("You slip past the {enemy}.").green()),
+            Line::from(format!("HP {}", hp(&app.run)).dark_gray()),
+        ])
+        .alignment(Alignment::Center),
+        body,
     );
 }
 
@@ -2290,7 +2448,7 @@ fn preview_line(fight: &Fight) -> Line<'static> {
     }
 }
 
-/// The fight screen: the Preview before committing, or the animation from `hp_before` once `shown` hits have played.
+/// The fight screen: the Preview before committing, or the animation from `hp_before` once `shown` hits have played. `scout` is whether Scout is toggled on, `None` when it cannot skip this fight.
 #[allow(clippy::too_many_arguments)]
 fn draw_fight(
     f: &mut Frame,
@@ -2300,6 +2458,7 @@ fn draw_fight(
     hp_before: u32,
     shown: Option<usize>,
     toggled: &[Consumable],
+    scout: Option<bool>,
     area: Rect,
 ) {
     let [stage, _, stats, _, bottom] = Layout::vertical([
@@ -2391,8 +2550,20 @@ fn draw_fight(
 
     let lines = match shown {
         None => {
-            let mut lines = vec![preview_line(fight)];
-            if !run.consumables.is_empty() {
+            let mut lines = vec![if scout == Some(true) {
+                Line::from(
+                    format!(
+                        " {} leads you around. HP stays {}, no reward. ",
+                        pet_view.name, hp_before
+                    )
+                    .black()
+                    .on_green()
+                    .bold(),
+                )
+            } else {
+                preview_line(fight)
+            }];
+            if !run.consumables.is_empty() || scout.is_some() {
                 lines.push(Line::from(""));
                 let mut spans = vec![];
                 for (i, (consumable, held)) in run.consumables.iter().enumerate() {
@@ -2403,6 +2574,14 @@ fn draw_fight(
                         label.dark_gray()
                     });
                     spans.push("  ".into());
+                }
+                if let Some(on) = scout {
+                    let label = format!(" {} Scout x{} ", run.consumables.len() + 1, run.charges);
+                    spans.push(if on {
+                        label.black().bg(ACCENT).bold()
+                    } else {
+                        label.dark_gray()
+                    });
                 }
                 lines.push(Line::from(spans));
             }
