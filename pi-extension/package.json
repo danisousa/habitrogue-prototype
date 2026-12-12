@@ -1,0 +1,17 @@
+{
+  "name": "habitrogue-pi",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Reports finished pi runs to the habitrogue inbox.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "pi": {
+    "extensions": ["./index.ts"]
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  }
+}
