@@ -49,7 +49,7 @@ The persistent currency earned when a Run closes. It only buys Unlocks.
 _Avoid_: Meta-currency, prestige points
 
 **Unlock**:
-A permanent addition to the pool a Run draws from: Node types, items, events, pet cosmetics or codex entries. Never raw power.
+A permanent addition to the pool a Run draws from: Node types, items, events or pet cosmetics. Never raw power.
 _Avoid_: Upgrade, perk
 
 **Hero**:
