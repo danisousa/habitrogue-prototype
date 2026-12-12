@@ -1024,6 +1024,22 @@ impl Game {
         Ok(self.store.freezes()?)
     }
 
+    /// Dev mode only: adds `amount` Gold to the open Run, as if earned.
+    #[cfg(debug_assertions)]
+    pub fn grant_gold(&mut self, amount: u32) -> Result<()> {
+        let run = self.open_run()?;
+        let recorded_at = self.clock.now().to_utc();
+        Ok(self.store.insert_gold(run.id, amount, recorded_at)?)
+    }
+
+    /// Dev mode only: adds `amount` Essence, tied to no Run.
+    #[cfg(debug_assertions)]
+    pub fn grant_essence(&mut self, amount: u32) -> Result<()> {
+        self.open_run()?;
+        let recorded_at = self.clock.now().to_utc();
+        Ok(self.store.grant_essence(amount, recorded_at)?)
+    }
+
     fn open_run(&mut self) -> Result<store::StoredRun> {
         let today = self.today()?;
         let opened_on = match self.store.latest_run()? {
