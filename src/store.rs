@@ -121,7 +121,38 @@ const MIGRATIONS: &[&str] = &[
         recorded_at TEXT NOT NULL
     );
 ",
+    "
+    CREATE TABLE pi_facts (
+        id TEXT PRIMARY KEY,
+        ts TEXT NOT NULL,
+        type TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        cwd TEXT NOT NULL,
+        aborted INTEGER NOT NULL,
+        is_child INTEGER NOT NULL,
+        succeeded_edits INTEGER NOT NULL,
+        failed_edits INTEGER NOT NULL,
+        ingested_at TEXT NOT NULL
+    );
+    CREATE TABLE pet_seen (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        xp INTEGER NOT NULL
+    );
+",
 ];
+
+/// A settled pi run as the inbox reports it, before the Pi task rule is applied.
+pub struct PiFact {
+    pub id: String,
+    pub ts: String,
+    pub kind: String,
+    pub session_id: String,
+    pub cwd: String,
+    pub aborted: bool,
+    pub is_child: bool,
+    pub succeeded_edits: u32,
+    pub failed_edits: u32,
+}
 
 /// A Habit row with its latest Schedule key.
 pub struct StoredHabit {
@@ -463,6 +494,67 @@ impl Store {
             .prepare("SELECT unlock, from_run_id FROM unlocks")?;
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect()
+    }
+
+    /// Records a pi fact, ignoring one whose id was already ingested.
+    pub fn insert_pi_fact(&self, fact: &PiFact, ingested_at: DateTime<Utc>) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO pi_facts (id, ts, type, session_id, cwd, aborted, is_child, succeeded_edits, failed_edits, ingested_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            (
+                &fact.id,
+                &fact.ts,
+                &fact.kind,
+                &fact.session_id,
+                &fact.cwd,
+                fact.aborted,
+                fact.is_child,
+                fact.succeeded_edits,
+                fact.failed_edits,
+                ingested_at,
+            ),
+        )?;
+        Ok(())
+    }
+
+    /// The XP the player last saw the Pet with, 0 if never.
+    pub fn seen_xp(&self) -> Result<u32> {
+        Ok(self
+            .conn
+            .query_row("SELECT xp FROM pet_seen", [], |r| r.get(0))
+            .optional()?
+            .unwrap_or(0))
+    }
+
+    /// Records `xp` as the XP the player last saw the Pet with.
+    pub fn set_seen_xp(&self, xp: u32) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO pet_seen (id, xp) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET xp = excluded.xp",
+            [xp],
+        )?;
+        Ok(())
+    }
+
+    /// Every ingested pi fact.
+    pub fn pi_facts(&self) -> Result<Vec<PiFact>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, ts, type, session_id, cwd, aborted, is_child, succeeded_edits, failed_edits FROM pi_facts",
+        )?;
+        stmt.query_map([], |r| {
+            Ok(PiFact {
+                id: r.get(0)?,
+                ts: r.get(1)?,
+                kind: r.get(2)?,
+                session_id: r.get(3)?,
+                cwd: r.get(4)?,
+                aborted: r.get(5)?,
+                is_child: r.get(6)?,
+                succeeded_edits: r.get(7)?,
+                failed_edits: r.get(8)?,
+            })
+        })?
+        .collect()
     }
 
     /// The Gold balance of a Run.

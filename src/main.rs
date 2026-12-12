@@ -1,4 +1,4 @@
-//! Binary entry point: opens the Game on the user's database, or on the dev database in dev mode, and runs the TUI.
+//! Binary entry point: opens the Game on the user's database, or on the dev database in dev mode, and runs the TUI fed by the pi inbox.
 
 #[cfg(debug_assertions)]
 mod dev;
@@ -34,6 +34,7 @@ impl SeedSource for TimeSeeds {
 fn main() -> Result<(), Box<dyn Error>> {
     let dir = PathBuf::from(std::env::var("HOME")?).join(".local/share/habitrogue");
     std::fs::create_dir_all(&dir)?;
+    let inbox = dir.join("inbox.jsonl");
     #[cfg(debug_assertions)]
     {
         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -52,7 +53,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 Box::new(clock.clone()),
                 Box::new(TimeSeeds),
             )?;
-            return tui::run_dev(game, clock);
+            return tui::run_dev(game, inbox, clock);
         }
     }
     let game = Game::open(
@@ -60,5 +61,5 @@ fn main() -> Result<(), Box<dyn Error>> {
         Box::new(SystemClock),
         Box::new(TimeSeeds),
     )?;
-    tui::run(game)
+    tui::run(game, inbox)
 }

@@ -1,7 +1,7 @@
 //! Balance: every tunable number of the game, in one place.
 
 use crate::fight::{Consumable, Item, Trait};
-use crate::{NodeKind, Outcome, QuestSize, Unlock};
+use crate::{Ability, NodeKind, Outcome, QuestSize, Unlock};
 
 /// Gold a Habit completion pays at Streak 0.
 pub const HABIT_BASE_GOLD: u32 = 10;
@@ -24,6 +24,14 @@ pub const ESSENCE_PER_LAYER: u32 = 5;
 pub const BOSS_ESSENCE: u32 = 20;
 /// Gold left at Run close that converts to one Essence.
 pub const GOLD_PER_ESSENCE: u32 = 10;
+/// XP the Pet earns per Pi task.
+pub const XP_PER_PI_TASK: u32 = 10;
+/// The XP at which each Stage starts, Stage 1 first.
+pub const STAGE_XP: [u32; 5] = [0, 100, 300, 600, 1000];
+/// The Pet's name.
+pub const PET_NAME: &str = "Moss";
+/// The Ability each Stage opens, Stage 1 first; later Stages open none yet.
+pub const ABILITIES: [Ability; 3] = [Ability::Scout, Ability::Burrow, Ability::Haggle];
 /// The most Steps the player can bank.
 pub const STEP_CAP: u32 = 3;
 /// The Hero's base and maximum HP.
