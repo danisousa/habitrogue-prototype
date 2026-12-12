@@ -1,5 +1,5 @@
 {
-  "name": "habitrogue-pi",
+  "name": "pi-habitrogue",
   "version": "0.1.0",
   "private": true,
   "description": "Reports finished pi runs to the habitrogue inbox.",

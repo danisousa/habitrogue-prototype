@@ -22,18 +22,18 @@ The game keeps its data in `~/.local/share/habitrogue/`.
 
 ## Install the pi extension
 
-The extension in [`pi-extension/`](pi-extension/) reports each finished pi run to the game by appending one line to `~/.local/share/habitrogue/inbox.jsonl`. It works while the game is closed and never blocks or breaks pi. From the repository root:
+The extension in [`pi-habitrogue/`](pi-habitrogue/) reports each finished pi run to the game by appending one line to `~/.local/share/habitrogue/inbox.jsonl`. It works while the game is closed and never blocks or breaks pi. From the repository root:
 
 ```sh
-pi install ./pi-extension
+pi install ./pi-habitrogue
 ```
 
-Then restart pi, or run `/reload` in an open session. Check it with `pi list`; remove it with `pi remove ./pi-extension`.
+Then restart pi, or run `/reload` in an open session. Check it with `pi list`; remove it with `pi remove ./pi-habitrogue`.
 
 To run its tests you need Node.js 22.18 or newer:
 
 ```sh
-cd pi-extension
+cd pi-habitrogue
 npm test
 ```
 
