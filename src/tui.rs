@@ -1,13 +1,15 @@
-//! TUI: tabs, Today as home, the Habits screen with Quests, the add/edit wizard and the Play flow with fights, rewards, rests and events over the Game core.
+//! TUI: tabs, Today as home, the Habits screen with Quests, the add/edit wizard, the Play flow with fights, rewards, rests and events, and the Pet fed live from the pi inbox, over the Game core.
 
 use std::error::Error;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use chrono::{Datelike, NaiveDate, TimeDelta, Weekday, WeekdaySet};
 use habitrogue::fight::{Consumable, Fight, Item, Trait};
 use habitrogue::{
-    Game, Goods, HabitId, HabitRow, NodeKind, NodeRef, Offer, Outcome, Preview, QuestId, QuestRow,
-    QuestSize, RestChoice, Reward, RunView, Schedule, TodayView, Unlock, UnlockRow, balance,
+    Game, Goods, HabitId, HabitRow, NodeKind, NodeRef, Offer, Outcome, PetView, Preview, QuestId,
+    QuestRow, QuestSize, RestChoice, Reward, RunView, Schedule, TodayView, Unlock, UnlockRow,
+    balance,
 };
 use ratatui::{
     DefaultTerminal, Frame,
@@ -23,6 +25,7 @@ const TABS: [&str; 5] = ["Today", "Habits", "Run", "Pet", "Unlocks"];
 const TODAY_TAB: usize = 0;
 const HABITS_TAB: usize = 1;
 const RUN_TAB: usize = 2;
+const PET_TAB: usize = 3;
 const UNLOCKS_TAB: usize = 4;
 const WINDOW: usize = 8;
 #[cfg(debug_assertions)]
@@ -50,7 +53,19 @@ const HERO_SPRITE: [&str; 5] = [
     "  |   |    ",
     " _/   \\_   ",
 ];
-const PET_SPRITE: [&str; 3] = ["  ,_,  ", " (o.o) ", " /)_)~ "];
+/// The Pet's look and name at each Stage, Stage 1 first; `o` marks the eyes.
+const PET_STAGES: [([&str; 3], &str); 5] = [
+    (["  .-.  ", " (o o) ", "  '-'  "], "Hatchling"),
+    (["  ,_,  ", " (o.o) ", " /)_)~ "], "Sprout"),
+    ([" \\,_,/ ", " (o.o) ", " /)_)~~"], "Scamp"),
+    ([" \\,^,/ ", " {o.o} ", " /)_)~~"], "Warden"),
+    (["/\\,^,/\\", " {o.o} ", "//)_)~~"], "Elder"),
+];
+/// How long the XP bar takes to fill after XP arrives.
+const REACTION_MS: u128 = 2400;
+/// How long a Stage-up plays.
+const STAGE_UP_MS: u128 = 4000;
+const PET_FRAME_MS: u128 = 400;
 
 fn enemy_sprite(name: &str) -> [&'static str; 5] {
     match name {
@@ -308,8 +323,44 @@ struct App {
     unlock_cursor: usize,
     /// Why the last Unlock purchase was refused.
     unlock_notice: Option<String>,
+    pet: PetView,
+    inbox: PathBuf,
+    /// The inbox size at the last ingest, so it is only read again once pi appends to it.
+    inbox_len: Option<u64>,
+    /// When the TUI started, the clock of the Pet's idle animation.
+    opened: Instant,
+    reaction: Option<Reaction>,
     #[cfg(debug_assertions)]
     dev: Option<Dev>,
+}
+
+/// The Pet reacting to XP that arrived since the player last saw it.
+struct Reaction {
+    /// The Pet when the reaction started; XP arriving later waits for the next reaction.
+    pet: PetView,
+    started: Instant,
+}
+
+impl Reaction {
+    fn stage_up(&self) -> bool {
+        self.pet.stage > self.pet.seen_stage
+    }
+
+    fn done(&self) -> bool {
+        let length = if self.stage_up() {
+            STAGE_UP_MS
+        } else {
+            REACTION_MS
+        };
+        self.started.elapsed().as_millis() >= length
+    }
+
+    /// The XP the bar shows now, filling from the XP last seen to the Pet's XP.
+    fn shown_xp(&self) -> u32 {
+        let t = self.started.elapsed().as_millis().min(REACTION_MS) as u32;
+        let from = self.pet.seen_xp;
+        from + (self.pet.xp - from) * t / REACTION_MS as u32
+    }
 }
 
 /// Dev mode's clock and whether its panel is open.
@@ -320,21 +371,26 @@ struct Dev {
 }
 
 /// Runs the TUI until the player quits; fails on a terminal or Game error.
-pub fn run(game: Game) -> Result<(), Box<dyn Error>> {
-    start(app(game)?)
+pub fn run(game: Game, inbox: PathBuf) -> Result<(), Box<dyn Error>> {
+    start(app(game, inbox)?)
 }
 
 /// Runs the TUI in dev mode, with the dev panel driving `clock`; fails on a terminal or Game error.
 #[cfg(debug_assertions)]
-pub fn run_dev(game: Game, clock: crate::dev::DevClock) -> Result<(), Box<dyn Error>> {
-    let mut app = app(game)?;
+pub fn run_dev(
+    game: Game,
+    inbox: PathBuf,
+    clock: crate::dev::DevClock,
+) -> Result<(), Box<dyn Error>> {
+    let mut app = app(game, inbox)?;
     app.dev = Some(Dev { clock, open: false });
     start(app)
 }
 
-fn app(mut game: Game) -> Result<App, Box<dyn Error>> {
+fn app(mut game: Game, inbox: PathBuf) -> Result<App, Box<dyn Error>> {
     let run = game.run()?;
     let today = game.today_view()?;
+    let pet = game.pet()?;
     Ok(App {
         game,
         tab: TODAY_TAB,
@@ -356,6 +412,11 @@ fn app(mut game: Game) -> Result<App, Box<dyn Error>> {
         unlocks: vec![],
         unlock_cursor: 0,
         unlock_notice: None,
+        pet,
+        inbox,
+        inbox_len: None,
+        opened: Instant::now(),
+        reaction: None,
         #[cfg(debug_assertions)]
         dev: None,
     })
@@ -400,11 +461,34 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<(), Box<d
         app.cursor = app
             .cursor
             .min((app.habits.len() + app.quests.len()).saturating_sub(1));
+        let inbox_len = std::fs::metadata(&app.inbox).ok().map(|m| m.len());
+        if inbox_len != app.inbox_len {
+            // An unreadable inbox only holds back the Pet, and is tried again once it changes.
+            match app.game.ingest(&app.inbox) {
+                Err(habitrogue::Error::Inbox(_)) => {}
+                result => result?,
+            }
+            app.inbox_len = inbox_len;
+        }
+        app.pet = app.game.pet()?;
+        if app.reaction.as_ref().is_some_and(Reaction::done) {
+            app.reaction = None;
+        }
+        // Only where the Pet is on screen, so XP arriving elsewhere waits for the player to look.
+        let pet_shown = [TODAY_TAB, PET_TAB].contains(&app.tab) && app.play.is_none();
+        if pet_shown && app.reaction.is_none() && app.pet.xp > app.pet.seen_xp {
+            app.reaction = Some(Reaction {
+                pet: app.game.pet()?,
+                started: Instant::now(),
+            });
+            app.game.see_pet()?;
+        }
         terminal.draw(|f| draw(f, app))?;
-        let tick = if matches!(app.play, Some(Play::Animate { .. })) {
+        let tick = if matches!(app.play, Some(Play::Animate { .. })) || app.reaction.is_some() {
             50
         } else {
-            500
+            // Fast enough for the Pet's idle animation.
+            PET_FRAME_MS as u64 / 2
         };
         if !event::poll(Duration::from_millis(tick))? {
             continue;
@@ -1060,7 +1144,16 @@ fn draw(f: &mut Frame, app: &App) {
             }
             Play::Fight {
                 preview, toggled, ..
-            } => draw_fight(f, &app.run, preview, app.run.hero.hp, None, toggled, body),
+            } => draw_fight(
+                f,
+                &app.run,
+                &app.pet,
+                preview,
+                app.run.hero.hp,
+                None,
+                toggled,
+                body,
+            ),
             Play::Shop { cursor, notice } => draw_shop(f, app, *cursor, notice.as_deref(), body),
             Play::Animate {
                 preview,
@@ -1069,6 +1162,7 @@ fn draw(f: &mut Frame, app: &App) {
             } => draw_fight(
                 f,
                 &app.run,
+                &app.pet,
                 preview,
                 *hp_before,
                 Some(shown_hits(&preview.fight, *started)),
@@ -1103,6 +1197,7 @@ fn draw(f: &mut Frame, app: &App) {
         TODAY_TAB => draw_today(f, app, body),
         HABITS_TAB => draw_habits(f, app, body),
         RUN_TAB => draw_run(f, &app.run, body),
+        PET_TAB => draw_pet(f, app, body),
         UNLOCKS_TAB => draw_unlocks(f, app, body),
         _ => {}
     }
@@ -1580,8 +1675,11 @@ fn draw_today(f: &mut Frame, app: &App, area: Rect) {
         Constraint::Length(1),
     ])
     .areas(area);
-    // Reserved for the Pet, which grows from pi work (#45).
-    f.render_widget(Paragraph::new(sprite(&PET_SPRITE, Color::DarkGray)), pet);
+    let [art, info] = Layout::horizontal([Constraint::Length(10), Constraint::Min(0)]).areas(pet);
+    f.render_widget(Paragraph::new(pet_art(app)), art);
+    let mut lines = vec![Line::from("")];
+    lines.extend(pet_info(app));
+    f.render_widget(Paragraph::new(lines), info);
     let mut lines = vec![Line::from("Today".bold()), Line::from("")];
     if app.today.habits.is_empty() && app.today.quests.is_empty() {
         lines.push(Line::from("   Nothing due today.".dark_gray()));
@@ -1638,6 +1736,142 @@ fn draw_today(f: &mut Frame, app: &App, area: Rect) {
         ])
     };
     f.render_widget(Paragraph::new(play), play_area);
+}
+
+fn draw_pet(f: &mut Frame, app: &App, area: Rect) {
+    let pet = shown_pet(app);
+    let mut lines = pet_art(app);
+    lines.push(Line::from(""));
+    lines.extend(pet_info(app));
+    lines.push(Line::from(""));
+    lines.push(Line::from("Abilities".bold()));
+    for row in &pet.abilities {
+        let (name, text) = (row.ability.name(), row.ability.text());
+        lines.push(if row.opened {
+            Line::from(vec![
+                format!("{name:<9}").cyan().bold(),
+                format!("{text:<32}{:<10}", "").into(),
+            ])
+        } else {
+            Line::from(format!("{name:<9}{text:<32}at Stage {}", row.stage).dark_gray())
+        });
+    }
+    // Stages past the last Ability open nothing yet.
+    for stage in pet.abilities.len() + 1..=balance::STAGE_XP.len() {
+        lines.push(Line::from(
+            format!("{:<9}{:<32}at Stage {stage}", "???", "").dark_gray(),
+        ));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(
+        format!(
+            "{} grows when pi finishes work for you. It never gets hungry.",
+            pet.name
+        )
+        .dark_gray(),
+    ));
+    f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), area);
+}
+
+/// The Pet as drawn: frozen at the start of a reaction, else as it is now.
+fn shown_pet(app: &App) -> &PetView {
+    app.reaction.as_ref().map_or(&app.pet, |r| &r.pet)
+}
+
+fn pet_look(stage: u32) -> ([&'static str; 3], &'static str) {
+    PET_STAGES[(stage as usize - 1).min(PET_STAGES.len() - 1)]
+}
+
+/// The Pet's sprite with a blank row above, or below while it hops: idle with a blink, happy while reacting, flickering to its new look on a Stage-up.
+fn pet_art(app: &App) -> Vec<Line<'static>> {
+    let pet = shown_pet(app);
+    let reaction = app.reaction.as_ref();
+    let t = reaction
+        .map_or(app.opened.elapsed(), |r| r.started.elapsed())
+        .as_millis();
+    let frame = t / PET_FRAME_MS;
+    let (mut stage, mut eyes, mut hop) = (pet.stage, "o", false);
+    match reaction {
+        Some(r) if r.stage_up() && t < STAGE_UP_MS / 2 => {
+            if frame.is_multiple_of(2) {
+                stage = pet.seen_stage;
+            }
+        }
+        Some(_) => (eyes, hop) = ("^", frame.is_multiple_of(2)),
+        None if frame.is_multiple_of(9) => eyes = "-",
+        None => {}
+    }
+    let color = if reaction.is_some_and(Reaction::stage_up) {
+        Color::Yellow
+    } else {
+        Color::Green
+    };
+    let mut lines: Vec<Line<'static>> = pet_look(stage)
+        .0
+        .iter()
+        .enumerate()
+        .map(|(row, text)| {
+            let text = if row == 1 {
+                text.replace('o', eyes)
+            } else {
+                text.to_string()
+            };
+            Line::from(text.fg(color))
+        })
+        .collect();
+    if hop {
+        lines.push(Line::from(""));
+    } else {
+        lines.insert(0, Line::from(""));
+    }
+    lines
+}
+
+/// The Pet's name, Stage and XP bar, filling while it reacts, with what arrived.
+fn pet_info(app: &App) -> Vec<Line<'static>> {
+    let pet = shown_pet(app);
+    let shown = app.reaction.as_ref().map_or(pet.xp, Reaction::shown_xp);
+    let mut lines = vec![
+        Line::from(vec![
+            pet.name.green().bold(),
+            format!(
+                "  Stage {} of {}, {}",
+                pet.stage,
+                balance::STAGE_XP.len(),
+                pet_look(pet.stage).1
+            )
+            .dark_gray(),
+        ]),
+        Line::from(match pet.next_stage_xp {
+            Some(next) => vec![
+                bar(
+                    shown.saturating_sub(pet.stage_xp),
+                    next - pet.stage_xp,
+                    Color::Green,
+                ),
+                format!("  {shown}/{next} XP").dark_gray(),
+            ],
+            None => vec![bar(1, 1, Color::Green), format!("  {shown} XP").dark_gray()],
+        }),
+    ];
+    if let Some(r) = &app.reaction {
+        let gained = pet.xp - pet.seen_xp;
+        let tasks = gained / balance::XP_PER_PI_TASK;
+        let plural = if tasks == 1 { "" } else { "s" };
+        lines.push(Line::from(
+            format!("+{gained} XP from {tasks} Pi task{plural}")
+                .green()
+                .bold(),
+        ));
+        if r.stage_up() {
+            lines.push(Line::from(
+                format!("{} reached Stage {}!", pet.name, pet.stage)
+                    .yellow()
+                    .bold(),
+            ));
+        }
+    }
+    lines
 }
 
 fn draw_run(f: &mut Frame, run: &RunView, area: Rect) {
@@ -2057,9 +2291,11 @@ fn preview_line(fight: &Fight) -> Line<'static> {
 }
 
 /// The fight screen: the Preview before committing, or the animation from `hp_before` once `shown` hits have played.
+#[allow(clippy::too_many_arguments)]
 fn draw_fight(
     f: &mut Frame,
     run: &RunView,
+    pet_view: &PetView,
     preview: &Preview,
     hp_before: u32,
     shown: Option<usize>,
@@ -2098,7 +2334,7 @@ fn draw_fight(
     ));
     f.render_widget(Paragraph::new(hero), hero_a);
     let mut pet = vec![Line::from(""), Line::from("")];
-    pet.extend(sprite(&PET_SPRITE, Color::Green));
+    pet.extend(sprite(&pet_look(pet_view.stage).0, Color::Green));
     f.render_widget(Paragraph::new(pet), pet_a);
     f.render_widget(
         Paragraph::new(vec![

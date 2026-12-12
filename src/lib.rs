@@ -3,9 +3,13 @@
 pub mod balance;
 mod calendar;
 pub mod fight;
+mod inbox;
 mod ledger;
+mod pet;
 mod run;
 mod store;
+
+use std::path::Path;
 
 use chrono::{DateTime, FixedOffset, NaiveDate, TimeDelta, Weekday, WeekdaySet};
 use rusqlite::Connection;
@@ -52,6 +56,8 @@ pub enum Error {
     Stale,
     /// The SQLite store failed.
     Store(rusqlite::Error),
+    /// The inbox exists but could not be read.
+    Inbox(std::io::Error),
 }
 
 impl std::fmt::Display for Error {
@@ -81,6 +87,7 @@ impl std::fmt::Display for Error {
             }
             Error::Stale => write!(f, "the Run has moved on since this Node was chosen"),
             Error::Store(e) => e.fmt(f),
+            Error::Inbox(e) => write!(f, "the inbox could not be read: {e}"),
         }
     }
 }
@@ -496,6 +503,61 @@ impl RunView {
             node,
         }
     }
+}
+
+/// A Pet power opened by a Stage, which adds choices in a Run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ability {
+    Scout,
+    Burrow,
+    Haggle,
+}
+
+impl Ability {
+    /// The Ability's name as the player reads it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Ability::Scout => "Scout",
+            Ability::Burrow => "Burrow",
+            Ability::Haggle => "Haggle",
+        }
+    }
+
+    /// What the Ability does, in one plain phrase.
+    pub fn text(self) -> &'static str {
+        match self {
+            Ability::Scout => "walk ahead and skip a fight",
+            Ability::Burrow => "turn the next Node into a rest",
+            Ability::Haggle => "reroll a shop",
+        }
+    }
+}
+
+/// An Ability as the Pet view lists it.
+pub struct AbilityRow {
+    pub ability: Ability,
+    /// The Stage that opens it.
+    pub stage: u32,
+    pub opened: bool,
+}
+
+/// The Pet as the Today and Pet views show it.
+pub struct PetView {
+    pub name: &'static str,
+    /// All XP earned from Pi tasks.
+    pub xp: u32,
+    /// The Stage reached, from 1.
+    pub stage: u32,
+    /// The XP at which the current Stage starts.
+    pub stage_xp: u32,
+    /// The XP at which the next Stage starts, or `None` at the last Stage.
+    pub next_stage_xp: Option<u32>,
+    /// The XP the player last saw the Pet with; less than `xp` when XP arrived since.
+    pub seen_xp: u32,
+    /// The Stage the player last saw the Pet at; less than `stage` after a Stage-up since.
+    pub seen_stage: u32,
+    /// Every Ability in the order Stages open them.
+    pub abilities: Vec<AbilityRow>,
 }
 
 /// The Game core over one SQLite store.
@@ -1083,6 +1145,47 @@ impl Game {
         Ok(self
             .store
             .buy_unlock(&unlock.key(), price, from, recorded_at)?)
+    }
+
+    /// Ingests the inbox at `path`, keeping pi facts whose id is new; fails with [`Error::Inbox`] if it exists but cannot be read.
+    pub fn ingest(&mut self, path: &Path) -> Result<()> {
+        let facts = inbox::read(path).map_err(Error::Inbox)?;
+        let ingested_at = self.clock.now().to_utc();
+        for fact in facts {
+            self.store.insert_pi_fact(&fact, ingested_at)?;
+        }
+        Ok(())
+    }
+
+    /// The Pet view.
+    pub fn pet(&mut self) -> Result<PetView> {
+        let xp = pet::xp(&self.store.pi_facts()?);
+        let stage = pet::stage(xp);
+        let seen_xp = self.store.seen_xp()?;
+        Ok(PetView {
+            name: balance::PET_NAME,
+            abilities: balance::ABILITIES
+                .iter()
+                .zip(1..)
+                .map(|(ability, opens_at)| AbilityRow {
+                    ability: *ability,
+                    stage: opens_at,
+                    opened: stage >= opens_at,
+                })
+                .collect(),
+            xp,
+            stage,
+            stage_xp: balance::STAGE_XP[stage as usize - 1],
+            next_stage_xp: balance::STAGE_XP.get(stage as usize).copied(),
+            seen_xp,
+            seen_stage: pet::stage(seen_xp),
+        })
+    }
+
+    /// Records the Pet's current XP as seen, so XP that arrives later counts as new.
+    pub fn see_pet(&mut self) -> Result<()> {
+        let xp = pet::xp(&self.store.pi_facts()?);
+        Ok(self.store.set_seen_xp(xp)?)
     }
 
     /// The Freezes the player holds, which persist across Runs.
