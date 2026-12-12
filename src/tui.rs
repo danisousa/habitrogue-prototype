@@ -1,4 +1,4 @@
-//! TUI: tabs, the Habits screen with Quests, the add/edit wizard and the Play flow with fights, rewards, rests and events over the Game core.
+//! TUI: tabs, Today as home, the Habits screen with Quests, the add/edit wizard and the Play flow with fights, rewards, rests and events over the Game core.
 
 use std::error::Error;
 use std::time::{Duration, Instant};
@@ -7,7 +7,7 @@ use chrono::{Datelike, NaiveDate, TimeDelta, Weekday, WeekdaySet};
 use habitrogue::fight::{Consumable, Fight, Item, Trait};
 use habitrogue::{
     Game, Goods, HabitId, HabitRow, NodeKind, NodeRef, Offer, Outcome, Preview, QuestId, QuestRow,
-    QuestSize, RestChoice, Reward, RunView, Schedule, Unlock, UnlockRow, balance,
+    QuestSize, RestChoice, Reward, RunView, Schedule, TodayView, Unlock, UnlockRow, balance,
 };
 use ratatui::{
     DefaultTerminal, Frame,
@@ -285,6 +285,9 @@ struct App {
     game: Game,
     tab: usize,
     cursor: usize,
+    /// What is still due today, Habits first, then Quests.
+    today: TodayView,
+    today_cursor: usize,
     day: usize,
     wizard: Option<Wizard>,
     confirm_delete: bool,
@@ -331,10 +334,13 @@ pub fn run_dev(game: Game, clock: crate::dev::DevClock) -> Result<(), Box<dyn Er
 
 fn app(mut game: Game) -> Result<App, Box<dyn Error>> {
     let run = game.run()?;
+    let today = game.today_view()?;
     Ok(App {
         game,
-        tab: 0,
+        tab: TODAY_TAB,
         cursor: 0,
+        today,
+        today_cursor: 0,
         day: WINDOW - 1,
         wizard: None,
         confirm_delete: false,
@@ -366,6 +372,10 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<(), Box<d
     loop {
         app.habits = app.game.habits()?;
         app.quests = app.game.quests()?;
+        app.today = app.game.today_view()?;
+        app.today_cursor = app
+            .today_cursor
+            .min((app.today.habits.len() + app.today.quests.len()).saturating_sub(1));
         let run = app.game.run()?;
         // A screen opened on a Run that has since closed points at Nodes and Items it no longer has.
         if run.opened_on != app.run.opened_on {
@@ -480,6 +490,7 @@ fn main_key(app: &mut App, code: KeyCode) -> Result<bool, Box<dyn Error>> {
                 notice: None,
             })
         }
+        _ if app.tab == TODAY_TAB => today_key(app, code)?,
         _ if app.tab == HABITS_TAB => habits_key(app, code)?,
         _ if app.tab == UNLOCKS_TAB => unlocks_key(app, code)?,
         _ => {}
@@ -545,6 +556,29 @@ fn habits_key(app: &mut App, code: KeyCode) -> Result<(), Box<dyn Error>> {
                 match app.game.repair_streak(habit.id) {
                     Err(habitrogue::Error::NotRepairable | habitrogue::Error::NoFreeze) => {}
                     result => result?,
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn today_key(app: &mut App, code: KeyCode) -> Result<(), Box<dyn Error>> {
+    match code {
+        KeyCode::Up | KeyCode::Char('k') => app.today_cursor = app.today_cursor.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') => app.today_cursor += 1,
+        KeyCode::Char(' ') => {
+            let habits = &app.today.habits;
+            match habits.get(app.today_cursor) {
+                Some(habit) => {
+                    let today = app.game.today()?;
+                    app.game.mark_habit_done(habit.id, today)?
+                }
+                None => {
+                    if let Some(quest) = app.today.quests.get(app.today_cursor - habits.len()) {
+                        app.game.complete_quest(quest.id)?
+                    }
                 }
             }
         }
@@ -1066,7 +1100,7 @@ fn draw(f: &mut Frame, app: &App) {
     }
     draw_tabs(f, app, tabs);
     match app.tab {
-        TODAY_TAB => draw_today(f, &app.run, body),
+        TODAY_TAB => draw_today(f, app, body),
         HABITS_TAB => draw_habits(f, app, body),
         RUN_TAB => draw_run(f, &app.run, body),
         UNLOCKS_TAB => draw_unlocks(f, app, body),
@@ -1079,6 +1113,20 @@ fn draw(f: &mut Frame, app: &App) {
     if let Some(dev) = app.dev.as_ref().filter(|dev| dev.open) {
         draw_dev(f, dev, body);
         draw_hint(f, &[("esc", "close")], keys);
+        return;
+    }
+    let due = !app.today.habits.is_empty() || !app.today.quests.is_empty();
+    if app.wizard.is_none() && app.tab == TODAY_TAB && due {
+        let mut hint = vec![("up/down", "move"), ("space", "complete")];
+        if app.rewards.is_some() {
+            hint.push(("r", "reward"));
+        } else if app.shop.is_some() {
+            hint.push(("s", "shop"));
+        }
+        if can_play(&app.run) {
+            hint.push(("p", "play"));
+        }
+        draw_hint(f, &hint, keys);
         return;
     }
     let hint: &[(&str, &str)] = match (&app.wizard, app.tab) {
@@ -1524,7 +1572,52 @@ fn draw_progress(f: &mut Frame, run: &RunView, area: Rect) {
     );
 }
 
-fn draw_today(f: &mut Frame, run: &RunView, area: Rect) {
+fn draw_today(f: &mut Frame, app: &App, area: Rect) {
+    let run = &app.run;
+    let [pet, due, play_area] = Layout::vertical([
+        Constraint::Length(5),
+        Constraint::Min(0),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+    // Reserved for the Pet, which grows from pi work (#45).
+    f.render_widget(Paragraph::new(sprite(&PET_SPRITE, Color::DarkGray)), pet);
+    let mut lines = vec![Line::from("Today".bold()), Line::from("")];
+    if app.today.habits.is_empty() && app.today.quests.is_empty() {
+        lines.push(Line::from("   Nothing due today.".dark_gray()));
+    }
+    let rows = app
+        .today
+        .habits
+        .iter()
+        .map(|h| (h.name.as_str(), String::new(), h.gold))
+        .chain(
+            app.today
+                .quests
+                .iter()
+                .map(|q| (q.name.as_str(), format!("size {:?}", q.size), q.gold)),
+        );
+    for (i, (name, size, gold)) in rows.enumerate() {
+        let selected = i == app.today_cursor;
+        lines.push(Line::from(vec![
+            if selected {
+                " > ".fg(ACCENT)
+            } else {
+                "   ".into()
+            },
+            Span::styled(
+                format!("{:<32}", truncate(name, 30)),
+                if selected {
+                    Style::new().bold()
+                } else {
+                    Style::new()
+                },
+            ),
+            format!("{size:<10}").magenta(),
+            format!("+{gold} Gold").yellow(),
+        ]));
+    }
+    f.render_widget(Paragraph::new(lines), due);
     let play = if run.closed {
         Line::from(
             format!(
@@ -1544,10 +1637,7 @@ fn draw_today(f: &mut Frame, run: &RunView, area: Rect) {
             format!("   {} Steps", run.steps).dark_gray(),
         ])
     };
-    f.render_widget(
-        Paragraph::new(vec![Line::from("Today".bold()), Line::from(""), play]),
-        area,
-    );
+    f.render_widget(Paragraph::new(play), play_area);
 }
 
 fn draw_run(f: &mut Frame, run: &RunView, area: Rect) {
