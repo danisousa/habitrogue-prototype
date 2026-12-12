@@ -955,11 +955,15 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
                     notice: None,
                 }),
                 KeyCode::Char('r') if usable(&app.run, Ability::Haggle) => {
-                    app.game.haggle()?;
-                    Some(Play::Shop {
-                        cursor,
-                        notice: None,
-                    })
+                    match app.game.haggle() {
+                        Err(habitrogue::Error::Stale) => None,
+                        result => result.map(|_| {
+                            Some(Play::Shop {
+                                cursor,
+                                notice: None,
+                            })
+                        })?,
+                    }
                 }
                 KeyCode::Enter => match app.game.buy(cursor) {
                     Ok(()) => Some(Play::Shop {

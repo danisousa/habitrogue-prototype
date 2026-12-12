@@ -138,6 +138,20 @@ fn burrow_turns_a_node_of_the_next_layer_into_a_rest_without_a_step() {
 }
 
 #[test]
+fn the_ability_is_settled_once_a_charge_is_spent() {
+    let (mut game, _clock, fight) = open_with_first(NodeKind::Fight);
+    grow_pet(&mut game, 2);
+    game.pick_ability(Ability::Burrow).unwrap();
+    let at = game.run().unwrap().node(fight);
+    game.burrow(at).unwrap();
+
+    let swap = game.pick_ability(Ability::Scout);
+
+    assert!(matches!(swap, Err(Error::RunStarted)));
+    assert_eq!(game.run().unwrap().ability, Some(Ability::Burrow));
+}
+
+#[test]
 fn burrow_cannot_turn_a_rest() {
     let (mut game, _clock, rest) = open_with_first(NodeKind::Rest);
     grow_pet(&mut game, 2);

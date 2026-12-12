@@ -869,10 +869,10 @@ impl Game {
         })
     }
 
-    /// Picks the Ability the Pet brings into the open Run; fails with [`Error::AbilityLocked`] before its Stage, or [`Error::RunStarted`] once a Node was played.
+    /// Picks the Ability the Pet brings into the open Run; fails with [`Error::AbilityLocked`] before its Stage, or [`Error::RunStarted`] once a Node was played or a Charge spent.
     pub fn pick_ability(&mut self, ability: Ability) -> Result<()> {
         let run = self.open_run()?;
-        if !self.store.plays(run.id)?.is_empty() {
+        if !self.store.plays(run.id)?.is_empty() || !self.store.ability_uses(run.id)?.is_empty() {
             return Err(Error::RunStarted);
         }
         if !self
@@ -1019,14 +1019,25 @@ impl Game {
         if matches!(state.map[layer][node], NodeKind::Rest | NodeKind::Boss) {
             return Err(Error::NotPlayable);
         }
+        self.spend_charge(&run, layer, node, Ability::Burrow)
+    }
+
+    /// Records a use of `ability` at `node` of `layer` in `run`, the Run the caller validated against; fails with [`Error::Stale`] once it closed.
+    fn spend_charge(
+        &mut self,
+        run: &store::StoredRun,
+        layer: usize,
+        node: usize,
+        ability: Ability,
+    ) -> Result<()> {
+        // The Run may have closed on Monday 04:00 since the caller opened it.
+        if self.today()? >= run.closes_on {
+            return Err(Error::Stale);
+        }
         let recorded_at = self.clock.now().to_utc();
-        Ok(self.store.insert_ability_use(
-            run.id,
-            layer,
-            node,
-            Ability::Burrow.key(),
-            recorded_at,
-        )?)
+        Ok(self
+            .store
+            .insert_ability_use(run.id, layer, node, ability.key(), recorded_at)?)
     }
 
     /// Fails with [`Error::NotPicked`] unless `ability` is `run`'s, or [`Error::NoCharge`] once its charges are spent.
@@ -1117,21 +1128,19 @@ impl Game {
             .collect())
     }
 
-    /// Rerolls the stock of the shop the Hero stands at with Haggle, spending a charge; fails with [`Error::NotAtShop`], [`Error::NotPicked`] or [`Error::NoCharge`].
+    /// Rerolls the stock of the shop the Hero stands at with Haggle, spending a charge; fails with [`Error::NotAtShop`], [`Error::NotPicked`], [`Error::NoCharge`], or [`Error::Stale`] once the Run closed.
     pub fn haggle(&mut self) -> Result<()> {
-        self.shop()?;
         let run = self.open_run()?;
         let state = self.state(&run)?;
+        let Some(layer) = state.played.len().checked_sub(1) else {
+            return Err(Error::NotAtShop);
+        };
+        let node = state.played[layer].node;
+        if state.map[layer][node] != NodeKind::Shop {
+            return Err(Error::NotAtShop);
+        }
         self.charged(&run, &state, Ability::Haggle)?;
-        let layer = state.played.len() - 1;
-        let recorded_at = self.clock.now().to_utc();
-        Ok(self.store.insert_ability_use(
-            run.id,
-            layer,
-            state.played[layer].node,
-            Ability::Haggle.key(),
-            recorded_at,
-        )?)
+        self.spend_charge(&run, layer, node, Ability::Haggle)
     }
 
     /// The 3 rewards of the fight the Hero just won, open until one is picked or the next Node is chosen; fails with [`Error::NoReward`].
