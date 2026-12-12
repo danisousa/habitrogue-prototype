@@ -1,0 +1,5 @@
+interface:
+  display_name: "Wait What"
+  short_description: "Re-explain that in Spanish, with the context and detail I'm missing"
+policy:
+  allow_implicit_invocation: false
