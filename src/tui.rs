@@ -434,7 +434,8 @@ fn handle_key(app: &mut App, code: KeyCode) -> Result<bool, Box<dyn Error>> {
     #[cfg(debug_assertions)]
     if let Some(open) = app.dev.as_ref().map(|dev| dev.open) {
         match code {
-            KeyCode::Char('`') => app.dev.as_mut().unwrap().open = !open,
+            // `º` sits where US keyboards have the backtick, which Spanish layouts make a dead key.
+            KeyCode::Char('`' | 'º') => app.dev.as_mut().unwrap().open = !open,
             KeyCode::Esc if open => app.dev.as_mut().unwrap().open = false,
             _ if open => dev_key(app, code)?,
             _ => return main_key(app, code),
@@ -1167,11 +1168,16 @@ fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
     #[cfg(debug_assertions)]
     if let Some(dev) = &app.dev {
         f.render_widget(
-            Paragraph::new(Line::from(vec![
-                " DEV ".black().on_red().bold(),
-                format!(" {}", dev_time(dev)).red(),
-            ]))
-            .alignment(Alignment::Center),
+            // Second row, right of the tab underline: the first row is full at 80 columns.
+            Paragraph::new(vec![
+                Line::default(),
+                Line::from(vec![
+                    " DEV ".black().on_red().bold(),
+                    format!(" {}", dev_time(dev)).red(),
+                    "  º panel ".dark_gray(),
+                ]),
+            ])
+            .alignment(Alignment::Right),
             area,
         );
     }

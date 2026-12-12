@@ -1,3 +1,5 @@
+#![cfg(debug_assertions)]
+
 mod support;
 
 use support::open_at;
