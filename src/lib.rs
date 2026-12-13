@@ -62,6 +62,8 @@ pub enum Error {
     NotPicked,
     /// An Ability used with no charge left in the open Run.
     NoCharge,
+    /// A Tint picked before its Unlock is owned.
+    TintLocked,
     /// The SQLite store failed.
     Store(rusqlite::Error),
     /// The inbox exists but could not be read.
@@ -98,6 +100,7 @@ impl std::fmt::Display for Error {
             Error::RunStarted => write!(f, "the Ability is picked before the Run's first Node"),
             Error::NotPicked => write!(f, "the Pet did not bring this Ability into the Run"),
             Error::NoCharge => write!(f, "the Ability has no charge left"),
+            Error::TintLocked => write!(f, "this Tint is not owned yet"),
             Error::Store(e) => e.fmt(f),
             Error::Inbox(e) => write!(f, "the inbox could not be read: {e}"),
         }
@@ -339,7 +342,7 @@ impl Goods {
     }
 }
 
-/// A permanent addition to the pools later Runs draw from.
+/// A permanent addition to the pools later Runs draw from, or a Pet Tint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unlock {
     Item(fight::Item),
@@ -347,6 +350,8 @@ pub enum Unlock {
     Event(&'static str),
     /// A Node type, which joins the map draws of Runs opened after it was bought.
     Node(NodeKind),
+    /// A Tint for the Pet, pickable as soon as it is owned; it never joins a Run's pools.
+    Tint(Tint),
 }
 
 impl Unlock {
@@ -356,6 +361,7 @@ impl Unlock {
             Unlock::Item(item) => item.name(),
             Unlock::Event(name) => name,
             Unlock::Node(kind) => kind.name(),
+            Unlock::Tint(tint) => tint.name(),
         }
     }
 
@@ -364,6 +370,7 @@ impl Unlock {
             Unlock::Item(item) => Goods::Item(item).key().to_string(),
             Unlock::Event(name) => format!("event:{name}"),
             Unlock::Node(kind) => format!("node:{}", kind.name().to_lowercase()),
+            Unlock::Tint(tint) => format!("tint:{}", tint.key()),
         }
     }
 }
@@ -584,6 +591,50 @@ impl Ability {
     }
 }
 
+/// A colour the Pet's sprite is drawn in, at every Stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tint {
+    Fern,
+    Frost,
+    Ember,
+    Dusk,
+}
+
+impl Tint {
+    /// The Tint's name as the player reads it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Tint::Fern => "Fern",
+            Tint::Frost => "Frost",
+            Tint::Ember => "Ember",
+            Tint::Dusk => "Dusk",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Tint::Fern => "fern",
+            Tint::Frost => "frost",
+            Tint::Ember => "ember",
+            Tint::Dusk => "dusk",
+        }
+    }
+
+    fn from_key(key: &str) -> Tint {
+        [Tint::Fern, Tint::Frost, Tint::Ember, Tint::Dusk]
+            .into_iter()
+            .find(|t| t.key() == key)
+            .unwrap_or_else(|| unreachable!("unknown tint {key}"))
+    }
+}
+
+/// A Tint as the Pet view lists it.
+pub struct TintRow {
+    pub tint: Tint,
+    /// Whether it can be picked: the default always, the others once their Unlock is owned.
+    pub owned: bool,
+}
+
 /// An Ability as the Pet view lists it.
 pub struct AbilityRow {
     pub ability: Ability,
@@ -609,6 +660,10 @@ pub struct PetView {
     pub seen_stage: u32,
     /// Every Ability in the order Stages open them.
     pub abilities: Vec<AbilityRow>,
+    /// The Tint the Pet is drawn with.
+    pub tint: Tint,
+    /// The default Tint, then every Tint in [`balance::UNLOCKS`] order.
+    pub tints: Vec<TintRow>,
 }
 
 /// The Game core over one SQLite store.
@@ -1274,7 +1329,7 @@ impl Game {
             .collect())
     }
 
-    /// Buys the `unlock`th Unlock with Essence; it joins the open Run's pools if no Node was played in it yet, else from the next Run, and a Node type always from the next Run since the open Run's map is already drawn. Fails with [`Error::SoldOut`] or [`Error::NotEnoughEssence`].
+    /// Buys the `unlock`th Unlock with Essence; an Item or event joins the open Run's pools if no Node was played in it yet, else from the next Run, a Node type always from the next Run since the open Run's map is already drawn, and a Tint can be picked at once. Fails with [`Error::SoldOut`] or [`Error::NotEnoughEssence`].
     pub fn buy_unlock(&mut self, unlock: usize) -> Result<()> {
         let run = self.open_run()?;
         let UnlockRow {
@@ -1332,7 +1387,42 @@ impl Game {
             next_stage_xp: balance::STAGE_XP.get(stage as usize).copied(),
             seen_xp,
             seen_stage: pet::stage(seen_xp),
+            tint: self
+                .store
+                .tint()?
+                .map_or(balance::DEFAULT_TINT, |key| Tint::from_key(&key)),
+            tints: self.tints()?,
         })
+    }
+
+    /// Picks the Tint the Pet is drawn with from now on; fails with [`Error::TintLocked`] unless it is owned.
+    pub fn pick_tint(&mut self, tint: Tint) -> Result<()> {
+        if !self.tints()?.iter().any(|t| t.tint == tint && t.owned) {
+            return Err(Error::TintLocked);
+        }
+        Ok(self.store.set_tint(tint.key())?)
+    }
+
+    /// The default Tint, always owned, then each Tint Unlock with whether it is owned.
+    fn tints(&self) -> Result<Vec<TintRow>> {
+        let owned = self.store.unlocks()?;
+        let default = TintRow {
+            tint: balance::DEFAULT_TINT,
+            owned: true,
+        };
+        Ok(std::iter::once(default)
+            .chain(
+                balance::UNLOCKS
+                    .iter()
+                    .filter_map(|(unlock, _)| match unlock {
+                        Unlock::Tint(tint) => Some(TintRow {
+                            tint: *tint,
+                            owned: owned.iter().any(|(key, _)| *key == unlock.key()),
+                        }),
+                        _ => None,
+                    }),
+            )
+            .collect())
     }
 
     /// Records the Pet's current XP as seen, so XP that arrives later counts as new.

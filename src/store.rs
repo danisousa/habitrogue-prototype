@@ -150,6 +150,12 @@ const MIGRATIONS: &[&str] = &[
         recorded_at TEXT NOT NULL
     );
 ",
+    "
+    CREATE TABLE pet_tint (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        tint TEXT NOT NULL
+    );
+",
 ];
 
 /// A settled pi run as the inbox reports it, before the Pi task rule is applied.
@@ -543,6 +549,23 @@ impl Store {
             "INSERT INTO pet_seen (id, xp) VALUES (1, ?1)
              ON CONFLICT (id) DO UPDATE SET xp = excluded.xp",
             [xp],
+        )?;
+        Ok(())
+    }
+
+    /// The Tint picked for the Pet, if one was ever picked.
+    pub fn tint(&self) -> Result<Option<String>> {
+        self.conn
+            .query_row("SELECT tint FROM pet_tint", [], |r| r.get(0))
+            .optional()
+    }
+
+    /// Records `tint` as the Tint picked for the Pet.
+    pub fn set_tint(&self, tint: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO pet_tint (id, tint) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET tint = excluded.tint",
+            [tint],
         )?;
         Ok(())
     }

@@ -8,7 +8,7 @@ use std::rc::Rc;
 use chrono::{DateTime, FixedOffset, NaiveDate};
 use habitrogue::fight::Consumable;
 use habitrogue::{Clock, Game, NodeKind, RestChoice, Result, SeedSource, balance};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 
 #[derive(Clone)]
 pub struct FakeClock(Rc<Cell<DateTime<FixedOffset>>>);
@@ -96,7 +96,13 @@ pub fn walk_to_boss(seed: u64) -> Option<(Game, FakeClock)> {
 
 /// A Game installed Monday 2025-03-03 with `seed`, after playing one safe Node per day through the first `layers` layers, taking a Freeze as its first reward and Items after, or `None` if one had no safe Node.
 pub fn walk(seed: u64, layers: usize) -> Option<(Game, FakeClock)> {
-    let (mut game, clock) = open_with_seed("2025-03-03T10:00:00+01:00", seed);
+    walk_on(Connection::open_in_memory().unwrap(), seed, layers)
+}
+
+/// [`walk`] over a Game opened on `conn`.
+pub fn walk_on(conn: Connection, seed: u64, layers: usize) -> Option<(Game, FakeClock)> {
+    let clock = clock_at("2025-03-03T10:00:00+01:00");
+    let mut game = Game::open(conn, Box::new(clock.clone()), Box::new(FixedSeed(seed))).unwrap();
     let map = game.run().unwrap().map;
     for (layer, nodes) in map[..layers].iter().enumerate() {
         clock.set(&format!("2025-03-0{}T10:00:00+01:00", 3 + layer));
@@ -150,4 +156,15 @@ pub fn grow_pet(game: &mut Game, stage: usize) {
     }
     game.ingest(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
+}
+
+/// A connection to the shared in-memory database `name`, which lives while any connection to it is open.
+pub fn shared_memory(name: &str) -> Connection {
+    Connection::open_with_flags(
+        format!("file:{name}?mode=memory&cache=shared"),
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_URI,
+    )
+    .unwrap()
 }

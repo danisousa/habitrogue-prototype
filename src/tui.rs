@@ -1,4 +1,4 @@
-//! TUI: tabs, Today as home, the Habits screen with Quests, the add/edit wizard, the Play flow with fights, rewards, rests and events, and the Pet fed live from the pi inbox, over the Game core.
+//! TUI: tabs, Today as home, the Habits screen with Quests, the add/edit wizard, the Play flow with fights, rewards, rests and events, and the Pet in its picked Tint, fed live from the pi inbox, over the Game core.
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -8,7 +8,7 @@ use chrono::{Datelike, NaiveDate, TimeDelta, Weekday, WeekdaySet};
 use habitrogue::fight::{Consumable, Fight, Item, Trait};
 use habitrogue::{
     Ability, Game, Goods, HabitId, HabitRow, NodeKind, NodeRef, Offer, Outcome, PetView, Preview,
-    QuestId, QuestRow, QuestSize, RestChoice, Reward, RunView, Schedule, TodayView, Unlock,
+    QuestId, QuestRow, QuestSize, RestChoice, Reward, RunView, Schedule, Tint, TodayView, Unlock,
     UnlockRow, balance,
 };
 use ratatui::{
@@ -330,6 +330,8 @@ struct App {
     /// Why the last Unlock purchase was refused.
     unlock_notice: Option<String>,
     pet: PetView,
+    /// The row picked in the Pet tab's Tints, by its position in [`PetView::tints`].
+    tint_cursor: usize,
     inbox: PathBuf,
     /// The inbox size at the last ingest, so it is only read again once pi appends to it.
     inbox_len: Option<u64>,
@@ -419,6 +421,7 @@ fn app(mut game: Game, inbox: PathBuf) -> Result<App, Box<dyn Error>> {
         unlock_cursor: 0,
         unlock_notice: None,
         pet,
+        tint_cursor: 0,
         inbox,
         inbox_len: None,
         opened: Instant::now(),
@@ -587,6 +590,7 @@ fn main_key(app: &mut App, code: KeyCode) -> Result<bool, Box<dyn Error>> {
         _ if app.tab == TODAY_TAB => today_key(app, code)?,
         _ if app.tab == HABITS_TAB => habits_key(app, code)?,
         _ if app.tab == UNLOCKS_TAB => unlocks_key(app, code)?,
+        _ if app.tab == PET_TAB => pet_key(app, code)?,
         _ => {}
     }
     Ok(true)
@@ -693,6 +697,24 @@ fn unlocks_key(app: &mut App, code: KeyCode) -> Result<(), Box<dyn Error>> {
                     Some(e.to_string())
                 }
                 result => result.map(|_| None)?,
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn pet_key(app: &mut App, code: KeyCode) -> Result<(), Box<dyn Error>> {
+    match code {
+        KeyCode::Up | KeyCode::Char('k') => app.tint_cursor = app.tint_cursor.saturating_sub(1),
+        KeyCode::Down | KeyCode::Char('j') => {
+            app.tint_cursor = (app.tint_cursor + 1).min(app.pet.tints.len() - 1)
+        }
+        KeyCode::Enter | KeyCode::Char(' ') => {
+            // A locked Tint shows as locked, so picking it does nothing.
+            match app.game.pick_tint(app.pet.tints[app.tint_cursor].tint) {
+                Err(habitrogue::Error::TintLocked) => {}
+                result => result?,
             }
         }
         _ => {}
@@ -1403,6 +1425,7 @@ fn draw(f: &mut Frame, app: &App) {
             &[("tab", "sections"), ("p", "play"), ("q", "quit")]
         }
         (None, UNLOCKS_TAB) => &[("up/down", "move"), ("enter", "buy"), ("tab", "sections")],
+        (None, PET_TAB) => &[("up/down", "move"), ("enter", "wear"), ("tab", "sections")],
         (None, _) => &[("tab", "sections"), ("q", "quit")],
     };
     draw_hint(f, hint, keys);
@@ -1885,6 +1908,30 @@ fn draw_pet(f: &mut Frame, app: &App, area: Rect) {
         ));
     }
     lines.push(Line::from(""));
+    lines.push(Line::from("Tints".bold()));
+    // Live rather than frozen with a reaction, so a pick shows at once.
+    for (i, row) in app.pet.tints.iter().enumerate() {
+        let marker = if i == app.tint_cursor {
+            " > ".fg(ACCENT)
+        } else {
+            "   ".into()
+        };
+        let name = format!("{:<9}", row.tint.name());
+        let (name, status) = if !row.owned {
+            (name.dark_gray(), "locked, in Unlocks")
+        } else if row.tint == app.pet.tint {
+            (name.fg(tint_color(row.tint)).bold(), "worn")
+        } else {
+            (name.fg(tint_color(row.tint)), "")
+        };
+        lines.push(Line::from(vec![
+            marker,
+            name,
+            // Ability rows are 51 wide; 3 spaces past them balance the marker, so centring lines up the names.
+            format!("{status:<45}").dark_gray(),
+        ]));
+    }
+    lines.push(Line::from(""));
     lines.push(Line::from(
         format!(
             "{} grows when pi finishes work for you. It never gets hungry.",
@@ -1898,6 +1945,16 @@ fn draw_pet(f: &mut Frame, app: &App, area: Rect) {
 /// The Pet as drawn: frozen at the start of a reaction, else as it is now.
 fn shown_pet(app: &App) -> &PetView {
     app.reaction.as_ref().map_or(&app.pet, |r| &r.pet)
+}
+
+/// The colour a Tint draws the Pet in; never yellow, which reactions and Stage-ups use.
+fn tint_color(tint: Tint) -> Color {
+    match tint {
+        Tint::Fern => Color::Green,
+        Tint::Frost => Color::LightCyan,
+        Tint::Ember => Color::LightRed,
+        Tint::Dusk => Color::LightMagenta,
+    }
 }
 
 fn pet_look(stage: u32) -> ([&'static str; 3], &'static str) {
@@ -1926,7 +1983,7 @@ fn pet_art(app: &App) -> Vec<Line<'static>> {
     let color = if reaction.is_some_and(Reaction::stage_up) {
         Color::Yellow
     } else {
-        Color::Green
+        tint_color(app.pet.tint)
     };
     let mut lines: Vec<Line<'static>> = pet_look(stage)
         .0
@@ -1955,7 +2012,7 @@ fn pet_info(app: &App) -> Vec<Line<'static>> {
     let shown = app.reaction.as_ref().map_or(pet.xp, Reaction::shown_xp);
     let mut lines = vec![
         Line::from(vec![
-            pet.name.green().bold(),
+            pet.name.fg(tint_color(app.pet.tint)).bold(),
             format!(
                 "  Stage {} of {}, {}",
                 pet.stage,
@@ -2507,7 +2564,10 @@ fn draw_fight(
     ));
     f.render_widget(Paragraph::new(hero), hero_a);
     let mut pet = vec![Line::from(""), Line::from("")];
-    pet.extend(sprite(&pet_look(pet_view.stage).0, Color::Green));
+    pet.extend(sprite(
+        &pet_look(pet_view.stage).0,
+        tint_color(pet_view.tint),
+    ));
     f.render_widget(Paragraph::new(pet), pet_a);
     f.render_widget(
         Paragraph::new(vec![
@@ -2645,7 +2705,7 @@ fn draw_unlocks(f: &mut Frame, app: &App, area: Rect) {
     let mut lines = vec![
         Line::from(vec![
             "Unlocks".bold(),
-            "   bought before a Run's first Node join it, otherwise the next Run".dark_gray(),
+            "   Items and events join the next Run, or this one before its first Node".dark_gray(),
         ]),
         Line::from(""),
     ];
@@ -2653,14 +2713,15 @@ fn draw_unlocks(f: &mut Frame, app: &App, area: Rect) {
         let selected = i == app.unlock_cursor;
         let name = format!("{:<22}", row.unlock.name());
         let effect = match row.unlock {
-            Unlock::Item(item) => item_effect(item),
+            Unlock::Item(item) => item_effect(item).dark_gray(),
             Unlock::Event(name) => {
                 let (_, text, _) = balance::EVENTS.iter().find(|e| e.0 == name).unwrap();
-                format!("Event: {text}")
+                format!("Event: {text}").dark_gray()
             }
             Unlock::Node(_) => {
-                "Node: a harder fight that offers a pick of Items, from the next Run".to_string()
+                "Node: a harder fight that offers a pick of Items, from the next Run".dark_gray()
             }
+            Unlock::Tint(tint) => "Pet Tint, picked in the Pet tab".fg(tint_color(tint)),
         };
         lines.push(Line::from(vec![
             if selected {
@@ -2674,7 +2735,7 @@ fn draw_unlocks(f: &mut Frame, app: &App, area: Rect) {
             } else {
                 format!("{:>4} Essence   ", row.price).magenta()
             },
-            effect.dark_gray(),
+            effect,
         ]));
     }
     if let Some(notice) = &app.unlock_notice {

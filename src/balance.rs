@@ -1,7 +1,7 @@
 //! Balance: every tunable number of the game, in one place.
 
 use crate::fight::{Consumable, Item, Trait};
-use crate::{Ability, NodeKind, Outcome, QuestSize, Unlock};
+use crate::{Ability, NodeKind, Outcome, QuestSize, Tint, Unlock};
 
 /// Gold a Habit completion pays at Streak 0.
 pub const HABIT_BASE_GOLD: u32 = 10;
@@ -32,6 +32,8 @@ pub const STAGE_XP: [u32; 5] = [0, 100, 300, 600, 1000];
 pub const PET_NAME: &str = "Moss";
 /// The Ability each Stage opens, Stage 1 first; later Stages open none yet.
 pub const ABILITIES: [Ability; 3] = [Ability::Scout, Ability::Burrow, Ability::Haggle];
+/// The Tint the Pet wears until another is picked, always owned and never an Unlock.
+pub const DEFAULT_TINT: Tint = Tint::Fern;
 /// Uses of the picked Ability each Run.
 pub const ABILITY_CHARGES: u32 = 2;
 /// The most Steps the player can bank.
@@ -80,12 +82,15 @@ pub const ITEMS: [(Item, u32); 6] = [
     (Item::HuntersCharm, 35),
 ];
 /// Every Unlock with its price in Essence.
-pub const UNLOCKS: [(Unlock, u32); 5] = [
+pub const UNLOCKS: [(Unlock, u32); 8] = [
     (Unlock::Item(Item::SpikedMail), 25),
     (Unlock::Item(Item::HuntersCharm), 25),
     (Unlock::Event("The lost pilgrim"), 15),
     (Unlock::Event("The trapper's cache"), 15),
     (Unlock::Node(NodeKind::Elite), 30),
+    (Unlock::Tint(Tint::Frost), 10),
+    (Unlock::Tint(Tint::Ember), 10),
+    (Unlock::Tint(Tint::Dusk), 10),
 ];
 /// Every Consumable a shop can stock, with its price in Gold.
 pub const CONSUMABLES: [(Consumable, u32); 3] = [
