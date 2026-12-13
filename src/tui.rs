@@ -851,6 +851,10 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
         Play::Reward { cursor, notice } => {
             let rewards = app.rewards.as_ref().map_or(0, |r| r.len());
             return Ok(match code {
+                KeyCode::Esc => {
+                    app.tab = TODAY_TAB;
+                    None
+                }
                 KeyCode::Left | KeyCode::Char('h') => Some(Play::Reward {
                     cursor: cursor.saturating_sub(1),
                     notice: None,
@@ -1277,7 +1281,11 @@ fn draw(f: &mut Frame, app: &App) {
             Play::Rest { .. } => &[("left/right", "choose"), ("enter", "take"), ("esc", "back")],
             Play::Rested(_) | Play::Scouted(_) | Play::Evented { .. } => &[("enter", "home")],
             Play::Event { .. } => &[("up/down", "choose"), ("enter", "take"), ("esc", "back")],
-            Play::Reward { .. } => &[("left/right", "choose"), ("enter", "take")],
+            Play::Reward { .. } => &[
+                ("left/right", "choose"),
+                ("enter", "take"),
+                ("esc", "leave"),
+            ],
             Play::Fight { at, .. }
                 if !app.run.consumables.is_empty() || can_scout(&app.run, at.node()) =>
             {
