@@ -80,11 +80,12 @@ pub const ITEMS: [(Item, u32); 6] = [
     (Item::HuntersCharm, 35),
 ];
 /// Every Unlock with its price in Essence.
-pub const UNLOCKS: [(Unlock, u32); 4] = [
+pub const UNLOCKS: [(Unlock, u32); 5] = [
     (Unlock::Item(Item::SpikedMail), 25),
     (Unlock::Item(Item::HuntersCharm), 25),
     (Unlock::Event("The lost pilgrim"), 15),
     (Unlock::Event("The trapper's cache"), 15),
+    (Unlock::Node(NodeKind::Elite), 30),
 ];
 /// Every Consumable a shop can stock, with its price in Gold.
 pub const CONSUMABLES: [(Consumable, u32); 3] = [
@@ -105,18 +106,25 @@ pub const ENEMIES: [(&str, u32, u32, u32, Trait); 6] = [
     ("Briar wolf", 22, 7, 2, Trait::Thorns),
     ("Grave knight", 26, 8, 3, Trait::Armoured),
 ];
+/// HP an Elite's enemy has on top of the ordinary enemy drawn at its Node.
+pub const ELITE_HP: u32 = 6;
+/// ATK an Elite's enemy has on top of the ordinary enemy drawn at its Node.
+pub const ELITE_ATK: u32 = 1;
+/// Distinct Items a won Elite offers to pick one from.
+pub const ELITE_ITEMS: usize = 3;
 /// Bosses as `(name, HP, ATK, DEF)`; a Run draws one with 2 or 3 of the Traits.
 pub const BOSSES: [(&str, u32, u32, u32); 3] = [
     ("Bog king", 34, 8, 2),
     ("Hollow warden", 30, 7, 3),
     ("Thorn matriarch", 32, 9, 1),
 ];
-/// How often each Node type is drawn for a map layer, fight first.
-pub const NODE_WEIGHTS: [(NodeKind, u64); 4] = [
+/// How often each Node type is drawn for a map layer; those in [`UNLOCKS`] only in Runs opened after they were bought.
+pub const NODE_WEIGHTS: [(NodeKind, u64); 5] = [
     (NodeKind::Fight, 50),
     (NodeKind::Event, 20),
     (NodeKind::Shop, 15),
     (NodeKind::Rest, 15),
+    (NodeKind::Elite, 10),
 ];
 
 /// An event as `(name, text, options)`, with each option's label and full outcome.
