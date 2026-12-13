@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { createReporter } from "./index.ts";
 
 type Handler = (event: any, ctx: any) => unknown;
@@ -29,8 +29,14 @@ function fakePi(options: { inboxPath: string; env?: Record<string, string> }) {
 	};
 }
 
-function tempInbox() {
-	return join(mkdtempSync(join(tmpdir(), "habitrogue-")), "inbox.jsonl");
+function tempDir(t: TestContext) {
+	const dir = mkdtempSync(join(tmpdir(), "habitrogue-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	return dir;
+}
+
+function tempInbox(t: TestContext) {
+	return join(tempDir(t), "inbox.jsonl");
 }
 
 function readLines(path: string) {
@@ -40,8 +46,8 @@ function readLines(path: string) {
 		.map((line) => JSON.parse(line));
 }
 
-test("a settled run that edited a file appends one line with the documented fields", async () => {
-	const inbox = tempInbox();
+test("a settled run that edited a file appends one line with the documented fields", async (t) => {
+	const inbox = tempInbox(t);
 	const pi = fakePi({ inboxPath: inbox });
 
 	await pi.toolEnd("edit");
@@ -69,8 +75,8 @@ test("a settled run that edited a file appends one line with the documented fiel
 	);
 });
 
-test("each settled run appends its own line with the edit/write counts of that run", async () => {
-	const inbox = tempInbox();
+test("each settled run appends its own line with the edit/write counts of that run", async (t) => {
+	const inbox = tempInbox(t);
 	const pi = fakePi({ inboxPath: inbox });
 
 	await pi.toolEnd("write");
@@ -92,8 +98,8 @@ test("each settled run appends its own line with the edit/write counts of that r
 	assert.notEqual(lines[0].id, lines[1].id);
 });
 
-test("a subagent child session still reports, flagged isChild", async () => {
-	const inbox = tempInbox();
+test("a subagent child session still reports, flagged isChild", async (t) => {
+	const inbox = tempInbox(t);
 	const pi = fakePi({ inboxPath: inbox, env: { PI_SUBAGENT_CHILD: "1" } });
 
 	await pi.toolEnd("edit");
@@ -104,8 +110,8 @@ test("a subagent child session still reports, flagged isChild", async () => {
 	assert.equal(line.succeededEdits, 1);
 });
 
-test("a missing inbox directory is created, so pi work counts before the app first runs", async () => {
-	const inbox = join(mkdtempSync(join(tmpdir(), "habitrogue-")), "not", "yet", "inbox.jsonl");
+test("a missing inbox directory is created, so pi work counts before the app first runs", async (t) => {
+	const inbox = join(tempDir(t), "not", "yet", "inbox.jsonl");
 	const pi = fakePi({ inboxPath: inbox });
 
 	await pi.settle();
@@ -113,8 +119,8 @@ test("a missing inbox directory is created, so pi work counts before the app fir
 	assert.equal(readLines(inbox).length, 1);
 });
 
-test("an unwritable inbox location never throws into pi", async () => {
-	const blocker = join(mkdtempSync(join(tmpdir(), "habitrogue-")), "a-file");
+test("an unwritable inbox location never throws into pi", async (t) => {
+	const blocker = join(tempDir(t), "a-file");
 	writeFileSync(blocker, "");
 	const pi = fakePi({ inboxPath: join(blocker, "inbox.jsonl") });
 
