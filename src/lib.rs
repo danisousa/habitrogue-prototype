@@ -1331,7 +1331,7 @@ impl Game {
 
     /// Buys the `unlock`th Unlock with Essence; an Item or event joins the open Run's pools if no Node was played in it yet, else from the next Run, a Node type always from the next Run since the open Run's map is already drawn, and a Tint can be picked at once. Fails with [`Error::SoldOut`] or [`Error::NotEnoughEssence`].
     pub fn buy_unlock(&mut self, unlock: usize) -> Result<()> {
-        let run = self.open_run()?;
+        self.open_run()?;
         let UnlockRow {
             unlock,
             price,
@@ -1340,19 +1340,15 @@ impl Game {
         if owned {
             return Err(Error::SoldOut);
         }
-        if self.store.essence()? < price {
+        let next_run = matches!(unlock, Unlock::Node(_));
+        let recorded_at = self.clock.now().to_utc();
+        if !self
+            .store
+            .buy_unlock(&unlock.key(), price, next_run, recorded_at)?
+        {
             return Err(Error::NotEnoughEssence);
         }
-        // Run ids only grow by one, so the next Run's id is known before it opens.
-        let from = if self.store.plays(run.id)?.is_empty() && !matches!(unlock, Unlock::Node(_)) {
-            run.id
-        } else {
-            run.id + 1
-        };
-        let recorded_at = self.clock.now().to_utc();
-        Ok(self
-            .store
-            .buy_unlock(&unlock.key(), price, from, recorded_at)?)
+        Ok(())
     }
 
     /// Ingests the inbox at `path`, keeping pi facts whose id is new; fails with [`Error::Inbox`] if it exists but cannot be read.

@@ -65,6 +65,26 @@ fn an_owned_unlock_cannot_be_bought_again() {
     assert_eq!(game.essence().unwrap(), essence);
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn two_games_on_one_save_cannot_overspend_essence() {
+    let clock = support::clock_at("2025-03-05T10:00:00+01:00");
+    let mut first = support::open(support::shared_memory("unlock_overspend"), &clock);
+    let mut second = support::open(support::shared_memory("unlock_overspend"), &clock);
+    first.grant_essence(25).unwrap();
+    let pilgrim = unlock_at(&mut first, Unlock::Event("The lost pilgrim"));
+    let cache = unlock_at(&mut second, Unlock::Event("The trapper's cache"));
+
+    first.buy_unlock(pilgrim).unwrap();
+
+    assert!(matches!(
+        second.buy_unlock(cache),
+        Err(Error::NotEnoughEssence)
+    ));
+    assert_eq!(second.essence().unwrap(), 10);
+    assert!(!second.unlocks().unwrap()[cache].owned);
+}
+
 /// A seed whose second Run, with `unlock` bought before its first Node, meets a Node of `kind` in its first layer that `shows` the unlocked content.
 fn seed_showing(unlock: Unlock, kind: NodeKind, shows: impl Fn(&mut Game, usize) -> bool) -> u64 {
     (0..200)

@@ -489,19 +489,28 @@ impl Store {
         )
     }
 
-    /// Buys an Unlock with Essence, joining the pools of Runs from `from_run_id` on.
+    /// Buys an Unlock with Essence, joining the pools of the latest Run if none of its Nodes was played and not `next_run`, else from the next Run on; returns false without buying if the Essence balance is short.
     pub fn buy_unlock(
         &self,
         unlock: &str,
         price: u32,
-        from_run_id: i64,
+        next_run: bool,
         recorded_at: DateTime<Utc>,
-    ) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO unlocks (unlock, price, from_run_id, recorded_at) VALUES (?1, ?2, ?3, ?4)",
-            (unlock, price, from_run_id, recorded_at),
+    ) -> Result<bool> {
+        // One statement, so the balance check, the Run it joins and the insert see the same snapshot across connections.
+        // Run ids only grow by one, so the next Run's id is known before it opens.
+        let bought = self.conn.execute(
+            "INSERT INTO unlocks (unlock, price, from_run_id, recorded_at)
+             SELECT ?1, ?2,
+                    CASE WHEN ?3 OR EXISTS (SELECT 1 FROM node_plays WHERE run_id = latest.id)
+                         THEN latest.id + 1 ELSE latest.id END,
+                    ?4
+             FROM (SELECT MAX(id) AS id FROM runs) AS latest
+             WHERE (SELECT COALESCE(SUM(amount), 0) FROM essence_ledger)
+                 - (SELECT COALESCE(SUM(price), 0) FROM unlocks) >= ?2",
+            (unlock, price, next_run, recorded_at),
         )?;
-        Ok(())
+        Ok(bought == 1)
     }
 
     /// The Unlocks owned as `(unlock, from_run_id)`.
