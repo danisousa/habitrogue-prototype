@@ -101,7 +101,7 @@ fn locked_items_never_reach_a_shop() {
         .iter()
         .filter_map(|(u, _)| match u {
             Unlock::Item(item) => Some(Goods::Item(*item)),
-            Unlock::Event(_) => None,
+            Unlock::Event(_) | Unlock::Node(_) => None,
         })
         .collect();
 

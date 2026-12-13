@@ -34,7 +34,7 @@ pub struct Played {
     pub upgraded: bool,
     /// The outcome of the option taken, at an event.
     pub event: Option<Outcome>,
-    /// Whether Scout skipped it, at a fight.
+    /// Whether Scout skipped it, at a fight or Elite.
     pub scouted: bool,
 }
 
@@ -50,7 +50,7 @@ pub fn hero_hp(seed: u64, map: &[Vec<NodeKind>], played: &[Played]) -> u32 {
                 let outcome = play.event.unwrap();
                 hp = hp.saturating_add_signed(outcome.hp).min(balance::HERO_HP)
             }
-            NodeKind::Fight | NodeKind::Boss if !play.scouted => {
+            NodeKind::Fight | NodeKind::Elite | NodeKind::Boss if !play.scouted => {
                 hp = fight::resolve(
                     &hero(hp),
                     &foe(seed, map, layer, play.node),
@@ -68,6 +68,8 @@ pub fn hero_hp(seed: u64, map: &[Vec<NodeKind>], played: &[Played]) -> u32 {
 /// What a Run's generation draws from: the base content plus the Unlocks owned when it opened.
 pub struct Pool {
     pub items: Vec<Item>,
+    /// Node types with their weights from [`balance::NODE_WEIGHTS`].
+    pub nodes: Vec<(NodeKind, u64)>,
     /// Events by their position in [`balance::EVENTS`].
     pub events: Vec<usize>,
 }
@@ -102,6 +104,15 @@ pub fn rewards(seed: u64, pool: &Pool, layer: usize, node: usize) -> Vec<Reward>
     ]
 }
 
+/// The rewards of the Elite Node at `node` in `layer` of the map for `seed`: [`balance::ELITE_ITEMS`] distinct Items from `pool`.
+pub fn elite_rewards(seed: u64, pool: &Pool, layer: usize, node: usize) -> Vec<Reward> {
+    let mut rng = Rng(seed ^ ((layer * 8 + node + 1) as u64).wrapping_mul(0x8CB9_2BA7_2F3D_8DD7));
+    rng.sample(pool.items.len(), balance::ELITE_ITEMS)
+        .into_iter()
+        .map(|i| Reward::Item(pool.items[i]))
+        .collect()
+}
+
 /// The event of the event Node at `node` in `layer` of the map for `seed`, drawn from `pool`, as its position in [`balance::EVENTS`].
 pub fn event(seed: u64, pool: &Pool, layer: usize, node: usize) -> usize {
     let mut rng = Rng(seed ^ ((layer * 8 + node + 1) as u64).wrapping_mul(0xE703_7ED1_A0B4_28DB));
@@ -121,12 +132,20 @@ pub fn enemy(seed: u64, layer: usize, node: usize) -> Enemy {
     }
 }
 
-/// The enemy at the fight or Boss Node at `node` in `layer` of `map`, drawn from `seed`.
+/// The enemy of the Elite Node at `node` in `layer` of the map for `seed`: the ordinary [`enemy`] there with [`balance::ELITE_HP`] and [`balance::ELITE_ATK`] added.
+pub fn elite(seed: u64, layer: usize, node: usize) -> Enemy {
+    let mut enemy = enemy(seed, layer, node);
+    enemy.stats.hp += balance::ELITE_HP;
+    enemy.stats.atk += balance::ELITE_ATK;
+    enemy
+}
+
+/// The enemy at the fight, Elite or Boss Node at `node` in `layer` of `map`, drawn from `seed`.
 pub fn foe(seed: u64, map: &[Vec<NodeKind>], layer: usize, node: usize) -> Enemy {
-    if map[layer][node] == NodeKind::Boss {
-        boss(seed)
-    } else {
-        enemy(seed, layer, node)
+    match map[layer][node] {
+        NodeKind::Boss => boss(seed),
+        NodeKind::Elite => elite(seed, layer, node),
+        _ => enemy(seed, layer, node),
     }
 }
 
@@ -186,18 +205,23 @@ impl Rng {
     }
 }
 
-/// The map for `seed`: [`LAYERS`] layers of 2–3 Nodes, each with a non-fight Node, then the Boss alone.
-pub fn map(seed: u64) -> Vec<Vec<NodeKind>> {
+/// The map for `seed`: [`LAYERS`] layers of 2–3 Nodes drawn from `pool`, each with a Node that is neither a fight nor an Elite, then the Boss alone.
+pub fn map(seed: u64, pool: &Pool) -> Vec<Vec<NodeKind>> {
+    let fight = |kind: &NodeKind| matches!(kind, NodeKind::Fight | NodeKind::Elite);
+    let calm: Vec<(NodeKind, u64)> = pool
+        .nodes
+        .iter()
+        .copied()
+        .filter(|(kind, _)| !fight(kind))
+        .collect();
     let mut rng = Rng(seed);
     let mut map: Vec<Vec<NodeKind>> = (0..LAYERS)
         .map(|_| {
             let size = 2 + rng.below(2) as usize;
-            let mut layer: Vec<NodeKind> = (0..size)
-                .map(|_| rng.pick(&balance::NODE_WEIGHTS))
-                .collect();
-            if layer.iter().all(|n| *n == NodeKind::Fight) {
+            let mut layer: Vec<NodeKind> = (0..size).map(|_| rng.pick(&pool.nodes)).collect();
+            if layer.iter().all(fight) {
                 let at = rng.below(size as u64) as usize;
-                layer[at] = rng.pick(&balance::NODE_WEIGHTS[1..]);
+                layer[at] = rng.pick(&calm);
             }
             layer
         })

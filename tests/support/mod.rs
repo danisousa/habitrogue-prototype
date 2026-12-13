@@ -1,11 +1,13 @@
 #![allow(dead_code)]
 
 use std::cell::Cell;
+use std::io::Write;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use chrono::{DateTime, FixedOffset, NaiveDate};
 use habitrogue::fight::Consumable;
-use habitrogue::{Clock, Game, NodeKind, RestChoice, Result, SeedSource};
+use habitrogue::{Clock, Game, NodeKind, RestChoice, Result, SeedSource, balance};
 use rusqlite::Connection;
 
 #[derive(Clone)]
@@ -129,4 +131,23 @@ pub fn open_with_seed(at: &str, seed: u64) -> (Game, FakeClock) {
     )
     .unwrap();
     (game, clock)
+}
+
+/// Feeds the Pet enough Pi tasks through a throwaway inbox to reach `stage`.
+pub fn grow_pet(game: &mut Game, stage: usize) {
+    let path: PathBuf = std::env::temp_dir().join(format!(
+        "habitrogue-grow-pet-{}-{:?}.jsonl",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let mut file = std::fs::File::create(&path).unwrap();
+    for n in 0..balance::STAGE_XP[stage - 1] / balance::XP_PER_PI_TASK {
+        writeln!(
+            file,
+            r#"{{"id":"t{n}","ts":"2025-03-03T09:00:00.000Z","type":"agent_settled","sessionId":"s1","cwd":"/tmp","aborted":false,"isChild":false,"succeededEdits":1,"failedEdits":0}}"#
+        )
+        .unwrap();
+    }
+    game.ingest(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
 }

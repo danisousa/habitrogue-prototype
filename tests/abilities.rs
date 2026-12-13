@@ -1,10 +1,7 @@
 mod support;
 
-use std::io::Write;
-use std::path::PathBuf;
-
 use habitrogue::{Ability, Error, Game, Goods, NodeKind, RestChoice, Schedule, balance};
-use support::{FakeClock, PlayNow, date, open_at, open_with_seed, walk};
+use support::{FakeClock, PlayNow, date, grow_pet, open_at, open_with_seed, walk};
 
 /// A Game installed on a Monday whose first layer holds a Node of `kind`, with its position.
 fn open_with_first(kind: NodeKind) -> (Game, FakeClock, usize) {
@@ -25,25 +22,6 @@ fn open_with_layers(kind: NodeKind, layers: usize) -> (Game, FakeClock, Vec<usiz
         }
     }
     unreachable!()
-}
-
-/// Feeds the Pet enough Pi tasks through a throwaway inbox to reach `stage`.
-fn grow_pet(game: &mut Game, stage: usize) {
-    let path: PathBuf = std::env::temp_dir().join(format!(
-        "habitrogue-abilities-{}-{:?}.jsonl",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let mut file = std::fs::File::create(&path).unwrap();
-    for n in 0..balance::STAGE_XP[stage - 1] / balance::XP_PER_PI_TASK {
-        writeln!(
-            file,
-            r#"{{"id":"t{n}","ts":"2025-03-03T09:00:00.000Z","type":"agent_settled","sessionId":"s1","cwd":"/tmp","aborted":false,"isChild":false,"succeededEdits":1,"failedEdits":0}}"#
-        )
-        .unwrap();
-    }
-    game.ingest(&path).unwrap();
-    std::fs::remove_file(&path).unwrap();
 }
 
 #[test]

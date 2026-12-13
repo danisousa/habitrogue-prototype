@@ -44,7 +44,7 @@ pub enum Error {
     SlotsFull,
     /// A fight committed with a Consumable the Hero does not hold.
     NoConsumable,
-    /// A reward command while the Hero is not standing at a fight it won, or after its reward was picked.
+    /// A reward command while the Hero is not standing at a fight or Elite it won, or after its reward was picked.
     NoReward,
     /// A rest upgrade of an Item that is already "+", or that the Hero does not hold.
     AlreadyUpgraded,
@@ -258,10 +258,26 @@ pub struct DueQuest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeKind {
     Fight,
+    /// A harder fight whose win offers a choice of Items, drawn only once its Unlock joined the Run.
+    Elite,
     Event,
     Shop,
     Rest,
     Boss,
+}
+
+impl NodeKind {
+    /// The Node type's name as the player reads it.
+    pub fn name(self) -> &'static str {
+        match self {
+            NodeKind::Fight => "Fight",
+            NodeKind::Elite => "Elite",
+            NodeKind::Event => "Event",
+            NodeKind::Shop => "Shop",
+            NodeKind::Rest => "Rest",
+            NodeKind::Boss => "Boss",
+        }
+    }
 }
 
 /// The Hero's current stats in the open Run.
@@ -329,6 +345,8 @@ pub enum Unlock {
     Item(fight::Item),
     /// An event, by its name in [`balance::EVENTS`].
     Event(&'static str),
+    /// A Node type, which joins the map draws of Runs opened after it was bought.
+    Node(NodeKind),
 }
 
 impl Unlock {
@@ -337,6 +355,7 @@ impl Unlock {
         match self {
             Unlock::Item(item) => item.name(),
             Unlock::Event(name) => name,
+            Unlock::Node(kind) => kind.name(),
         }
     }
 
@@ -344,6 +363,7 @@ impl Unlock {
         match self {
             Unlock::Item(item) => Goods::Item(item).key().to_string(),
             Unlock::Event(name) => format!("event:{name}"),
+            Unlock::Node(kind) => format!("node:{}", kind.name().to_lowercase()),
         }
     }
 }
@@ -356,7 +376,7 @@ pub struct UnlockRow {
     pub owned: bool,
 }
 
-/// One of the 3 cards a won fight offers.
+/// One of the 3 cards a won fight or Elite offers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reward {
     Item(fight::Item),
@@ -970,14 +990,14 @@ impl Game {
         self.play(&run, node, &[], upgrade, None, None)
     }
 
-    /// Commits the fight or Boss at `at`, spending a Step and the `consumables`; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is neither, or with [`Error::NoConsumable`].
+    /// Commits the fight, Elite or Boss at `at`, spending a Step and the `consumables`; fails like [`Game::choose_node`], with [`Error::NotPlayable`] if it is none of them, or with [`Error::NoConsumable`].
     pub fn choose_fight(&mut self, at: NodeRef, consumables: &[fight::Consumable]) -> Result<()> {
         let run = self.open_run()?;
         let state = self.playable(&run)?;
         let node = aimed(&run, &state, at)?;
         if !matches!(
             state.map[state.played.len()][node],
-            NodeKind::Fight | NodeKind::Boss
+            NodeKind::Fight | NodeKind::Elite | NodeKind::Boss
         ) {
             return Err(Error::NotPlayable);
         }
@@ -997,13 +1017,16 @@ impl Game {
         self.play(&run, node, consumables, None, None, None)
     }
 
-    /// Skips the fight at `at` with Scout, spending a Step and a charge; fails like [`Game::choose_node`], with [`Error::NotPicked`], [`Error::NoCharge`], or [`Error::NotPlayable`] if it is not a fight.
+    /// Skips the fight or Elite at `at` with Scout, spending a Step and a charge; fails like [`Game::choose_node`], with [`Error::NotPicked`], [`Error::NoCharge`], or [`Error::NotPlayable`] if it is neither.
     pub fn scout(&mut self, at: NodeRef) -> Result<()> {
         let run = self.open_run()?;
         let state = self.playable(&run)?;
         let node = aimed(&run, &state, at)?;
         self.charged(&run, &state, Ability::Scout)?;
-        if state.map[state.played.len()][node] != NodeKind::Fight {
+        if !matches!(
+            state.map[state.played.len()][node],
+            NodeKind::Fight | NodeKind::Elite
+        ) {
             return Err(Error::NotPlayable);
         }
         self.play(&run, node, &[], None, None, Some(Ability::Scout))
@@ -1091,13 +1114,16 @@ impl Game {
         )?)
     }
 
-    /// The Preview of the `node`th Node of the next layer with the `consumables` toggled on; fails with [`Error::RunClosed`], or [`Error::NotPlayable`] if it is neither a fight nor the Boss.
+    /// The Preview of the `node`th Node of the next layer with the `consumables` toggled on; fails with [`Error::RunClosed`], or [`Error::NotPlayable`] if it is not a fight, an Elite or the Boss.
     pub fn preview(&mut self, node: usize, consumables: &[fight::Consumable]) -> Result<Preview> {
         let run = self.open_run()?;
         let state = self.playable(&run)?;
         let layer = state.played.len();
         let map = &state.map;
-        if !matches!(map[layer][node], NodeKind::Fight | NodeKind::Boss) {
+        if !matches!(
+            map[layer][node],
+            NodeKind::Fight | NodeKind::Elite | NodeKind::Boss
+        ) {
             return Err(Error::NotPlayable);
         }
         let enemy = run::foe(run.seed, map, layer, node);
@@ -1143,14 +1169,14 @@ impl Game {
         self.spend_charge(&run, layer, node, Ability::Haggle)
     }
 
-    /// The 3 rewards of the fight the Hero just won, open until one is picked or the next Node is chosen; fails with [`Error::NoReward`].
+    /// The 3 rewards of the fight or Elite the Hero just won, open until one is picked or the next Node is chosen; fails with [`Error::NoReward`].
     pub fn rewards(&mut self) -> Result<Vec<Reward>> {
         let run = self.open_run()?;
         let state = self.state(&run)?;
         Ok(offered(&run, &self.pool(&run)?, &state)?.1)
     }
 
-    /// Takes the `reward`th reward of the fight the Hero just won; fails with [`Error::NoReward`], [`Error::SlotsFull`] or [`Error::FreezeCap`].
+    /// Takes the `reward`th reward of the fight or Elite the Hero just won; fails with [`Error::NoReward`], [`Error::SlotsFull`] or [`Error::FreezeCap`].
     pub fn pick_reward(&mut self, reward: usize) -> Result<()> {
         let run = self.open_run()?;
         let state = self.state(&run)?;
@@ -1248,7 +1274,7 @@ impl Game {
             .collect())
     }
 
-    /// Buys the `unlock`th Unlock with Essence; it joins the open Run's pools if no Node was played in it yet, else from the next Run. Fails with [`Error::SoldOut`] or [`Error::NotEnoughEssence`].
+    /// Buys the `unlock`th Unlock with Essence; it joins the open Run's pools if no Node was played in it yet, else from the next Run, and a Node type always from the next Run since the open Run's map is already drawn. Fails with [`Error::SoldOut`] or [`Error::NotEnoughEssence`].
     pub fn buy_unlock(&mut self, unlock: usize) -> Result<()> {
         let run = self.open_run()?;
         let UnlockRow {
@@ -1263,7 +1289,7 @@ impl Game {
             return Err(Error::NotEnoughEssence);
         }
         // Run ids only grow by one, so the next Run's id is known before it opens.
-        let from = if self.store.plays(run.id)?.is_empty() {
+        let from = if self.store.plays(run.id)?.is_empty() && !matches!(unlock, Unlock::Node(_)) {
             run.id
         } else {
             run.id + 1
@@ -1379,7 +1405,7 @@ impl Game {
         let mut essence = layers as u32 * balance::ESSENCE_PER_LAYER;
         if self.state(run)?.hp > 0 {
             essence += self.store.gold(run.id)? / balance::GOLD_PER_ESSENCE;
-            if layers == run::map(run.seed).len() {
+            if layers == run::map(run.seed, &self.pool(run)?).len() {
                 essence += balance::BOSS_ESSENCE;
             }
         }
@@ -1457,7 +1483,7 @@ impl Game {
             .into_iter()
             .map(|(layer, node, key)| (layer, node, Ability::from_key(&key)))
             .collect();
-        let mut map = run::map(run.seed);
+        let mut map = run::map(run.seed, &pool);
         for (layer, node, _) in uses.iter().filter(|(_, _, a)| *a == Ability::Burrow) {
             map[*layer][*node] = NodeKind::Rest;
         }
@@ -1533,6 +1559,11 @@ impl Game {
                 .collect(),
             events: (0..balance::EVENTS.len())
                 .filter(|e| open(Unlock::Event(balance::EVENTS[*e].0)))
+                .collect(),
+            nodes: balance::NODE_WEIGHTS
+                .iter()
+                .copied()
+                .filter(|(kind, _)| open(Unlock::Node(*kind)))
                 .collect(),
         })
     }
@@ -1624,7 +1655,7 @@ fn aimed(run: &store::StoredRun, state: &RunState, at: NodeRef) -> Result<usize>
     Ok(at.node)
 }
 
-/// The layer of the fight the Hero just won in `run` with its rewards, while none is picked; fails with [`Error::NoReward`].
+/// The layer of the fight or Elite the Hero just won in `run` with its rewards, while none is picked; fails with [`Error::NoReward`].
 fn offered(
     run: &store::StoredRun,
     pool: &run::Pool,
@@ -1634,14 +1665,14 @@ fn offered(
         return Err(Error::NoReward);
     };
     let node = state.played[layer].node;
-    if state.map[layer][node] != NodeKind::Fight
-        || state.hp == 0
-        || state.rewarded.contains(&layer)
-        || state.played[layer].scouted
-    {
+    if state.hp == 0 || state.rewarded.contains(&layer) || state.played[layer].scouted {
         return Err(Error::NoReward);
     }
-    Ok((layer, run::rewards(run.seed, pool, layer, node)))
+    match state.map[layer][node] {
+        NodeKind::Fight => Ok((layer, run::rewards(run.seed, pool, layer, node))),
+        NodeKind::Elite => Ok((layer, run::elite_rewards(run.seed, pool, layer, node))),
+        _ => Err(Error::NoReward),
+    }
 }
 
 /// Why the Hero in `state`, with `freezes` held, cannot take an event option with `outcome`, if it cannot.

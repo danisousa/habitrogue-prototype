@@ -33,7 +33,7 @@ A week-long expedition through a map of Nodes, ending in a boss. It opens and cl
 _Avoid_: Season, game, round
 
 **Node**:
-One stop on a Run's map: a fight, event, shop, rest or the Boss. Playing one costs a Step.
+One stop on a Run's map: a fight, Elite, event, shop, rest or the Boss. Playing one costs a Step.
 _Avoid_: Room, level, encounter
 
 **Step**:
@@ -70,7 +70,11 @@ _Avoid_: Modifier, affix, ability
 
 **Boss**:
 The final Node of a Run, shown with its Traits from the Run's first day.
-_Avoid_: Final enemy, elite
+_Avoid_: Final enemy
+
+**Elite**:
+A harder fight Node, drawn only in Runs opened after its Unlock was bought: an ordinary enemy with extra HP and ATK, whose win offers a pick of one of three Items instead of the usual rewards. It counts as a fight for the map and for Abilities.
+_Avoid_: Miniboss, champion
 
 **Preview**:
 The exact outcome of a fight, shown before the player commits to it.

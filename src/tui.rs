@@ -711,7 +711,8 @@ fn usable(run: &RunView, ability: Ability) -> bool {
 
 /// Whether Scout can skip the `node`th Node of the next layer.
 fn can_scout(run: &RunView, node: usize) -> bool {
-    usable(run, Ability::Scout) && run.map[run.layer][node] == NodeKind::Fight
+    usable(run, Ability::Scout)
+        && matches!(run.map[run.layer][node], NodeKind::Fight | NodeKind::Elite)
 }
 
 fn opened_abilities(pet: &PetView) -> Vec<Ability> {
@@ -1033,7 +1034,7 @@ fn play_key(app: &mut App, play: Play, code: KeyCode) -> Result<Option<Play>, Bo
         KeyCode::Enter
             if matches!(
                 app.run.map[app.run.layer][cursor],
-                NodeKind::Fight | NodeKind::Boss
+                NodeKind::Fight | NodeKind::Elite | NodeKind::Boss
             ) =>
         {
             Some(Play::Fight {
@@ -1739,13 +1740,14 @@ fn hp(run: &RunView) -> String {
 }
 
 fn node_info(kind: NodeKind) -> (&'static str, Color) {
-    match kind {
-        NodeKind::Fight => ("Fight", Color::Red),
-        NodeKind::Event => ("Event", Color::Yellow),
-        NodeKind::Shop => ("Shop", Color::Green),
-        NodeKind::Rest => ("Rest", Color::Blue),
-        NodeKind::Boss => ("Boss", Color::Magenta),
-    }
+    let color = match kind {
+        NodeKind::Fight => Color::Red,
+        NodeKind::Event => Color::Yellow,
+        NodeKind::Shop => Color::Green,
+        NodeKind::Rest => Color::Blue,
+        NodeKind::Elite | NodeKind::Boss => Color::Magenta,
+    };
+    (kind.name(), color)
 }
 
 fn draw_progress(f: &mut Frame, run: &RunView, area: Rect) {
@@ -2127,7 +2129,7 @@ fn draw_choose(f: &mut Frame, app: &App, cursor: usize, area: Rect) {
                 Line::from(format!("heal up to {} HP", balance::REST_HEAL).green()),
                 Line::from("or upgrade an Item".dark_gray()),
             ],
-            NodeKind::Fight | NodeKind::Boss => match &app.previews[i] {
+            NodeKind::Fight | NodeKind::Elite | NodeKind::Boss => match &app.previews[i] {
                 Some(p) => vec![
                     Line::from(p.enemy.name.bold()),
                     Line::from(traits_label(&p.enemy.traits).yellow()),
@@ -2647,6 +2649,9 @@ fn draw_unlocks(f: &mut Frame, app: &App, area: Rect) {
             Unlock::Event(name) => {
                 let (_, text, _) = balance::EVENTS.iter().find(|e| e.0 == name).unwrap();
                 format!("Event: {text}")
+            }
+            Unlock::Node(_) => {
+                "Node: a harder fight that offers a pick of Items, from the next Run".to_string()
             }
         };
         lines.push(Line::from(vec![
