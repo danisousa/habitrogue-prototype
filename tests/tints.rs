@@ -81,7 +81,9 @@ fn the_picked_tint_survives_run_close() {
     game.pick_tint(tint).unwrap();
 
     clock.set("2025-03-31T10:00:00+01:00");
+    let run = game.run().unwrap();
 
+    assert_eq!(run.opened_on, support::date("2025-03-31"));
     assert_eq!(game.pet().unwrap().tint, tint);
 }
 

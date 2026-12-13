@@ -1909,6 +1909,7 @@ fn draw_pet(f: &mut Frame, app: &App, area: Rect) {
     }
     lines.push(Line::from(""));
     lines.push(Line::from("Tints".bold()));
+    let cursor_row = lines.len() + app.tint_cursor;
     // Live rather than frozen with a reaction, so a pick shows at once.
     for (i, row) in app.pet.tints.iter().enumerate() {
         let marker = if i == app.tint_cursor {
@@ -1939,7 +1940,14 @@ fn draw_pet(f: &mut Frame, app: &App, area: Rect) {
         )
         .dark_gray(),
     ));
-    f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), area);
+    // On a short terminal reaction lines push the last Tints off the bottom, so scroll to keep the cursor's row shown.
+    let scroll = (cursor_row + 1).saturating_sub(area.height as usize) as u16;
+    f.render_widget(
+        Paragraph::new(lines)
+            .alignment(Alignment::Center)
+            .scroll((scroll, 0)),
+        area,
+    );
 }
 
 /// The Pet as drawn: frozen at the start of a reaction, else as it is now.
