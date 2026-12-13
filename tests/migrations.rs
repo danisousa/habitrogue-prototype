@@ -1,18 +1,8 @@
 mod support;
 
 use habitrogue::Game;
-use rusqlite::{Connection, OpenFlags};
-use support::{FixedSeed, clock_at};
-
-fn shared_memory(name: &str) -> Connection {
-    Connection::open_with_flags(
-        format!("file:{name}?mode=memory&cache=shared"),
-        OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_CREATE
-            | OpenFlags::SQLITE_OPEN_URI,
-    )
-    .unwrap()
-}
+use rusqlite::Connection;
+use support::{FixedSeed, clock_at, shared_memory};
 
 fn table_exists(conn: &Connection, name: &str) -> bool {
     conn.query_row(

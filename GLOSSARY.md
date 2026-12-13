@@ -49,7 +49,7 @@ The persistent currency earned when a Run closes. It only buys Unlocks.
 _Avoid_: Meta-currency, prestige points
 
 **Unlock**:
-A permanent addition to the pool a Run draws from: Node types, items, events or pet cosmetics. Never raw power.
+A permanent purchase with Essence: an addition to the pool a Run draws from (Node types, items, events) or a Tint for the Pet. Never raw power.
 _Avoid_: Upgrade, perk
 
 **Hero**:
@@ -103,3 +103,7 @@ _Avoid_: Skill, perk, move
 **Charge**:
 One use of the Ability brought into a Run. A Run starts with a fixed number of Charges, and they do not carry over to the next Run.
 _Avoid_: Use, cooldown, mana
+
+**Tint**:
+A colour the Pet's sprite is drawn in at every Stage, purely visual. The default is always owned; the others are Unlocks. The picked Tint persists across Runs.
+_Avoid_: Skin, cosmetic, colour
